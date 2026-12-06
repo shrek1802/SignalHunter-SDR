@@ -1,9 +1,9 @@
-## V0.5.5 — CB and overload improvements
+## V0.5.6 — Aircraft radar reception monitor
 
-- UK and CEPT CB 80-channel scan preset, 1 kHz target resolution, exact channel frequencies and channel labels in details.
-- CB FM and CEPT AM/USB/LSB listening for authorised reception; experimental hardware validation still needed.
-- Six-step manual gain analysis starting at 0.9 dB, external LNA profile (remembered in browser), least-clipped fallback and live clipping indication.
-- Gain selection before starting live view; stop to change gain.
-- Wider two-column signal detail dialog on desktop. Dashboard and radar unchanged.
+- Live meter for recent aircraft RSSI and decoder mean/peak signal strength.
+- Noise, gain, processed samples/blocks, dropped samples, candidate preambles and valid message counts when available.
+- Reception status distinguishes decoder activity from decoded aircraft and missing/stale statistics.
+- Lower manual radar gain choices for external amplifiers.
+- No extra SDR capture or new dependencies; existing map lifecycle and scanner unchanged.
 
-No new system dependencies. A suitable 27 MHz antenna is recommended. No transmit capability. RDS and automatic adaptive gain during unattended scans are not included.
+Physical receiver testing is still required. A missing RSSI does not prove there is no RF energy. Statistics update at the decoder cadence.

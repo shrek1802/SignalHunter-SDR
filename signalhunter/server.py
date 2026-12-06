@@ -351,7 +351,7 @@ def get_status():
         result['total']=c.execute('SELECT count(*) FROM signals').fetchone()[0]
         result['hits']=c.execute('SELECT count(*) FROM observations').fetchone()[0]
         result['session_hits']=c.execute('SELECT count(DISTINCT signal_id) FROM observations WHERE session_id=?',(result['session'],)).fetchone()[0]
-    result['health']=health(); result['version']='0.5.5'; return result
+    result['health']=health(); result['version']='0.5.6'; return result
 
 def rows(q,args=()):
     with connect() as c: return [dict(x) for x in c.execute(q,args).fetchall()]
@@ -384,7 +384,7 @@ class Handler(BaseHTTPRequestHandler):
         u=urlparse(self.path); p=u.path; q=parse_qs(u.query)
         if p=='/api/update/status': return self.reply(updater.status())
         if p=='/api/update/check':
-            try: return self.reply(updater.release('0.5.5'))
+            try: return self.reply(updater.release('0.5.6'))
             except Exception as e: return self.reply({'error':'GitHub release check failed: '+str(e)},503)
         if p=='/api/radar': return self.reply(radar.status())
         if p=='/api/radar/history': return self.reply(radar.history())
@@ -447,7 +447,7 @@ class Handler(BaseHTTPRequestHandler):
                 with LOCK:
                     if state['mode']!='idle': raise ValueError('Stop scanning, listening or radar first')
                     if not Path('/etc/systemd/system/signalhunter-update.path').is_file(): raise ValueError('Update service is not installed; run setup-updater.sh')
-                    updater.queue(str(body['version']),'0.5.5')
+                    updater.queue(str(body['version']),'0.5.6')
                 return self.reply({'ok':True},202)
             if updater.pending(): return self.reply({'error':'Software update in progress'},409)
             if p=='/api/radar/start':

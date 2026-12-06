@@ -11,6 +11,43 @@ def distance(a,b,c,d):
     a,b,c,d=map(math.radians,(a,b,c,d)); h=math.sin((c-a)/2)**2+math.cos(a)*math.cos(c)*math.sin((d-b)/2)**2
     return 3958.76*2*math.asin(math.sqrt(min(1,max(0,h))))
 
+def reception_stats(raw):
+    """Normalize readsb stats without inventing absent RF measurements."""
+    if not isinstance(raw,dict): return None
+    def section(key):
+        x=raw.get(key)
+        return x if isinstance(x,dict) else {}
+    def local(x):
+        y=x.get('local')
+        return y if isinstance(y,dict) else {}
+    def count(x,key):
+        v=x.get(key)
+        return int(v) if number(v) and v>=0 else None
+    def level(x,key):
+        v=x.get(key)
+        return round(v,1) if number(v) and v<=0 else None
+    def accepted(x):
+        a=x.get('accepted')
+        return sum(int(v) for v in a) if isinstance(a,list) and a and all(number(v) and v>=0 for v in a) else None
+    total=local(section('total'))
+    recent=section('last1min')
+    window='Recent 1 minute'
+    if not local(recent):
+        recent=section('latest'); window='Current decoder interval'
+    r=local(recent)
+    if not total and not r: return None
+    n=accepted(r); strong=count(r,'strong_signals')
+    gain=raw.get('gain_db',r.get('gain_db',total.get('gain_db')))
+    return {'window':window,'window_end':recent.get('end') if number(recent.get('end')) else None,
+            'signal':level(r,'signal') if n!=0 else None,'peak':level(r,'peak_signal') if n!=0 else None,
+            'noise':level(r,'noise'),'gain':round(gain,1) if number(gain) and gain>=0 else None,
+            'samples':count(total,'samples_processed'),'blocks':count(total,'blocks_processed'),
+            'dropped_samples':count(total,'samples_dropped'),'dropped_blocks':count(total,'blocks_dropped'),
+            'lost_samples':count(total,'samples_lost'),'preambles':count(r,'modes'),'preambles_total':count(total,'modes'),
+            'accepted':n,'accepted_total':accepted(total),'strong':strong,
+            'strong_percent':round(100*strong/n,1) if n and strong is not None and strong<=n else None,
+            'bad_tuner':raw.get('bad_tuner') is True}
+
 class Radar:
     def __init__(self,data,db,lock,state):
         self.data=data; self.db=db; self.lock=lock; self.state=state
@@ -18,7 +55,7 @@ class Radar:
         self.config=data/'radar-location.json'; self.location=None
         try: self.location=json.loads(self.config.read_text())
         except (OSError,ValueError): pass
-        self.stop=threading.Event(); self.process=None; self.frame={'aircraft':[],'messages':0,'rate':0,'range':None,'unique':0,'updated':None}; self.trails={}; self.last_store=0; self.last_messages=None; self.saved=set(); self.unique=set(); self.max_range=None
+        self.stop=threading.Event(); self.process=None; self.reception=None; self.reception_at=None; self.frame={'aircraft':[],'messages':0,'rate':0,'range':None,'unique':0,'updated':None}; self.trails={}; self.last_store=0; self.last_messages=None; self.saved=set(); self.unique=set(); self.max_range=None
         with sqlite3.connect(db,timeout=10) as c:
             c.execute('CREATE TABLE IF NOT EXISTS aircraft_history(hex TEXT PRIMARY KEY, flight TEXT, first_seen TEXT, last_seen TEXT, altitude TEXT, speed REAL, distance REAL)')
     def lookup_postcode(self,body):
@@ -54,7 +91,7 @@ class Radar:
         if not self.binary.is_file() or not os.access(self.binary,os.X_OK): raise ValueError('readsb is missing; run bash prepare-radar.sh')
         with self.lock:
             if self.state['mode']!='idle': raise ValueError('Receiver busy. Stop scanning or listening first.')
-            self.stop.clear(); self.trails={}; self.unique=set(); self.last_messages=None; self.max_range=None; self.last_store=0; self.saved=set()
+            self.stop.clear(); self.reception=None; self.reception_at=None; self.trails={}; self.unique=set(); self.last_messages=None; self.max_range=None; self.last_store=0; self.saved=set()
             self.frame={'aircraft':[],'messages':0,'rate':0,'range':None,'unique':0,'updated':None}
             self.state.update(mode='radar',message='Starting ADS-B receiver',error=None,started=time.time())
             threading.Thread(target=self.worker,args=(gain,self.location),daemon=True).start()
@@ -92,7 +129,7 @@ class Radar:
             with tempfile.TemporaryDirectory(prefix='signalhunter-radar-') as tmp, (self.data/'radar.log').open('w') as log:
                 args=[str(self.binary),'--device-type','rtlsdr','--device','0','--gain',gain,'--quiet','--write-json',tmp,'--write-json-every','1']
                 if loc: args+=['--lat',str(loc['lat']),'--lon',str(loc['lon'])]
-                p=subprocess.Popen(args,stdout=log,stderr=subprocess.STDOUT); self.process=p; begin=time.monotonic(); last=None
+                p=subprocess.Popen(args,stdout=log,stderr=subprocess.STDOUT); self.process=p; begin=time.monotonic(); last=None; stats_last=None
                 while not self.stop.wait(1):
                     if p.poll() is not None: raise RuntimeError(f'Decoder exited ({p.returncode}); check radar.log')
                     try:
@@ -101,6 +138,15 @@ class Radar:
                             self.ingest(raw,loc); last=m; begin=time.monotonic()
                             with self.lock: self.state['message']='Receiving ADS-B · 1090 MHz'
                     except (OSError,json.JSONDecodeError): pass
+                    try:
+                        sf=Path(tmp)/'stats.json'; sm=sf.stat().st_mtime_ns
+                        if sm!=stats_last:
+                            metrics=reception_stats(json.loads(sf.read_text()))
+                            if metrics is not None:
+                                with self.lock:
+                                    self.reception=metrics; self.reception_at=sf.stat().st_mtime
+                            stats_last=sm
+                    except (OSError,ValueError,TypeError): pass
                     if time.monotonic()-begin>30: raise RuntimeError('No decoder output for 30 seconds; check radar.log')
         except Exception as e: error=str(e)
         finally:
@@ -111,7 +157,14 @@ class Radar:
             with self.lock:
                 self.process=None; self.frame={**self.frame,'aircraft':[],'rate':0}; self.state.update(mode='idle',message='Aircraft radar stopped',error=error)
     def status(self):
-        with self.lock: return {**self.frame,'running':self.state['mode']=='radar','error':self.state.get('error') if self.state['mode'] in ('radar','idle') else None,'location':self.location,'available':self.binary.is_file()}
+        with self.lock:
+            running=self.state['mode']=='radar'
+            age=max(0,round(time.time()-self.reception_at,1)) if self.reception_at is not None else None
+            fresh=running and age is not None and age<=35
+            recent=[a['rssi'] for a in self.frame['aircraft'] if number(a.get('rssi')) and a['rssi']<=0 and a['seen']<=5] if running else []
+            return {**self.frame,'running':running,'error':self.state.get('error') if self.state['mode'] in ('radar','idle') else None,'location':self.location,'available':self.binary.is_file(),
+                    'reception':self.reception if fresh else None,'reception_age':age if running else None,
+                    'live_rssi':round(max(recent),1) if recent else None}
     def history(self):
         with sqlite3.connect(self.db,timeout=10) as c:
             c.row_factory=sqlite3.Row; return [dict(r) for r in c.execute('SELECT * FROM aircraft_history ORDER BY last_seen DESC LIMIT 500')]

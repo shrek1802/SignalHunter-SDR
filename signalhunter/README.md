@@ -65,3 +65,7 @@ V0.5.4: Live detail spectrum and waterfall, simultaneous in-window audio on supp
 ## V0.5.5
 
 CB UK/CEPT 80 channel presets and manual channel picker. Use narrow FM for UK channels; CEPT also supports AM/SSB. Reception is receive-only and subject to permission. The 1 kHz sweep assigns candidate peaks near known channel centres, not confirmed conversations. Manual gain analysis tests six gains starting at 0.9 dB (0 is automatic in rtl_sdr), with a lower-range external LNA option saved per browser. If all captures clip, the least clipped is selected and labelled unreliable. Live clipping is displayed and gain can be selected before starting the live receiver. Real RF and browser validation is required.
+
+## V0.5.6
+
+Aircraft radar reception monitor: recent aircraft RSSI, decoder mean/peak power and optional noise, candidate preambles, valid messages, processed samples or blocks, losses, reported gain and strong-message percentage. The statistics refresh at the decoder's own cadence. Missing values remain unavailable, not zero; candidate preambles are not proof of valid aircraft. Lower manual gain options are available before starting radar. No additional dependencies.
