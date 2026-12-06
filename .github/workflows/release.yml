@@ -1,0 +1,40 @@
+name: Build SignalHunter release
+on:
+  push:
+    tags:
+      - 'v*'
+permissions:
+  contents: write
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install test dependencies
+        run: python3 -m pip install numpy
+      - name: Validate version and test
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          grep -F "result['version']='$version'" signalhunter/server.py
+          cd signalhunter
+          python3 -m unittest discover -s tests -q
+          node --check web/app.js
+          node tests/test_map_lifecycle.cjs
+      - name: Package tracked source only
+        shell: bash
+        run: |
+          set -euo pipefail
+          name="SignalHunter-SDR-${GITHUB_REF_NAME}.zip"
+          git archive --format=zip --output="$name" HEAD signalhunter
+          sha256sum "$name" > "$name.sha256"
+      - name: Publish public release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          name="SignalHunter-SDR-${GITHUB_REF_NAME}.zip"
+          gh release create "$GITHUB_REF_NAME" "$name" "$name.sha256" --verify-tag --title "SignalHunter SDR $GITHUB_REF_NAME" --generate-notes
