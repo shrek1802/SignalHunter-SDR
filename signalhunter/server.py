@@ -1,0 +1,442 @@
+#!/usr/bin/env python3
+"""SignalHunter SDR V0.4 — local-only SDR discovery server."""
+import os, json, sqlite3, threading, time, subprocess, signal, csv, math, statistics, secrets, base64, hmac, shutil, re, tempfile
+from pathlib import Path
+from radar import Radar
+from recognition import classify, RATE
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlparse, parse_qs
+from datetime import datetime, timezone
+ROOT=Path(__file__).resolve().parent
+DATA=Path(os.environ.get('SIGNALHUNTER_DATA',str(Path.home()/'signalhunter'/'data')))
+DATA.mkdir(parents=True,exist_ok=True)
+DB=DATA/'signals.db'; CONFIG=DATA/'config.json'
+if not CONFIG.exists():
+    CONFIG.write_text(json.dumps({'username':'shrek','password':secrets.token_urlsafe(12)})); CONFIG.chmod(0o600)
+AUTH=json.loads(CONFIG.read_text()); LOCK=threading.RLock(); STOP=threading.Event()
+state={'mode':'idle','session':None,'message':'Receiver ready','sweep':0,'started':None,'params':{},'error':None}; latest={'points':[],'time':None}; proc=None; audio_proc=None; audio_stop=threading.Event()
+
+def now(): return datetime.now(timezone.utc).isoformat(timespec='seconds')
+def connect():
+    c=sqlite3.connect(DB,timeout=10); c.row_factory=sqlite3.Row; return c
+with connect() as c:
+    c.executescript('''PRAGMA journal_mode=WAL;
+    CREATE TABLE IF NOT EXISTS sessions(id INTEGER PRIMARY KEY, started TEXT, ended TEXT, status TEXT, params TEXT, sweeps INTEGER DEFAULT 0);
+    CREATE TABLE IF NOT EXISTS signals(id INTEGER PRIMARY KEY, hz INTEGER UNIQUE, first_seen TEXT, last_seen TEXT, hits INTEGER DEFAULT 1, peak REAL, snr REAL, bandwidth INTEGER, label TEXT DEFAULT '', favorite INTEGER DEFAULT 0);
+    CREATE TABLE IF NOT EXISTS observations(id INTEGER PRIMARY KEY, session_id INTEGER, signal_id INTEGER, seen TEXT, hz INTEGER, peak REAL, snr REAL, bandwidth INTEGER);
+    CREATE INDEX IF NOT EXISTS obs_session ON observations(session_id);
+    CREATE INDEX IF NOT EXISTS obs_hz ON observations(hz,seen);
+    CREATE TABLE IF NOT EXISTS checks(id INTEGER PRIMARY KEY, session_id INTEGER, hz INTEGER, seen TEXT, detected INTEGER, snr REAL);
+    CREATE INDEX IF NOT EXISTS checks_session ON checks(session_id);
+    CREATE INDEX IF NOT EXISTS checks_hz ON checks(hz);
+    CREATE TABLE IF NOT EXISTS recognitions(hz INTEGER PRIMARY KEY, seen TEXT NOT NULL, result TEXT NOT NULL);''')
+    if 'ignored' not in {r[1] for r in c.execute('PRAGMA table_info(signals)')}:
+        c.execute('ALTER TABLE signals ADD COLUMN ignored INTEGER NOT NULL DEFAULT 0')
+
+radar=Radar(DATA,DB,LOCK,state)
+
+# Split at FM band edges to preserve the existing FM channel grid.
+def band_plan(start,end):
+    cuts=[start]+[x for x in (88,108) if start<x<end]+[end]
+    out=[]
+    for a,b in zip(cuts,cuts[1:]):
+        n=math.ceil((b-a)/40)
+        out.extend((a+(b-a)*i/n,a+(b-a)*(i+1)/n) for i in range(n))
+    return out
+
+def category(hz,bw):
+    if 88e6<=hz<=108e6: return 'FM broadcast band'
+    if bw>=100000: return 'Wideband candidate'
+    if bw<=25000: return 'Narrowband candidate'
+    return 'RF activity — unclassified'
+
+
+def audio_modes(hz):
+    if 88e6 <= hz <= 108e6: return ['wbfm']
+    # UK amateur hobby bands; band membership is not proof of permission.
+    if any(lo*1e6 <= hz <= hi*1e6 for lo,hi in [(28,29.7),(50,52),(70,70.5),(144,146),(430,440)]):
+        return ['fm','am','usb','lsb']
+    return []
+
+def signal_details(hz):
+    saved=rows('SELECT * FROM signals WHERE hz=?',(hz,))
+    record=saved[0] if saved else None
+    obs=rows('SELECT seen,peak,snr,bandwidth FROM observations WHERE hz=? ORDER BY seen DESC,id DESC LIMIT 150',(hz,))
+    checks=rows('SELECT count(*) AS total,coalesce(sum(detected),0) AS positive FROM checks WHERE hz=?',(hz,))[0]
+    modes=audio_modes(hz)
+    label=category(hz,record['bandwidth']) if record else 'Unclassified RF activity'
+    if 'fm' in modes: label='UK amateur band candidate'
+    return {'hz':hz,'record':record,'observations':obs,'checks':checks,'category':label,'audio_modes':modes,'recognition':recognition_for(hz)}
+
+def recognition_for(hz):
+    saved=rows('SELECT seen,result FROM recognitions WHERE hz=?',(hz,))
+    return dict(json.loads(saved[0]['result']),seen=saved[0]['seen']) if saved else None
+
+def capture_recognition(hz,bw,gain):
+    global proc
+    center=hz+250000 if hz<=1749750000 else hz-250000
+    with tempfile.TemporaryFile() as iq, open(DATA/'receiver.log','a') as log:
+        with LOCK:
+            if STOP.is_set(): return None
+            p=subprocess.Popen(['rtl_sdr','-f',str(center),'-s',str(RATE),'-g',str(gain),'-n',str(RATE),'-'],stdout=iq,stderr=log); proc=p
+        try:
+            rc=p.wait(timeout=12)
+            if STOP.is_set(): return None
+            if rc: raise RuntimeError('I/Q capture failed; check receiver.log')
+            iq.seek(0); raw=iq.read(RATE*2)
+            result=classify(raw,hz,center,bw)
+            with connect() as c: c.execute('INSERT INTO recognitions(hz,seen,result) VALUES(?,?,?) ON CONFLICT(hz) DO UPDATE SET seen=excluded.seen,result=excluded.result',(hz,now(),json.dumps(result)))
+            return result
+        finally:
+            if p.poll() is None: p.kill();p.wait()
+            with LOCK: proc=None
+
+def manual_recognition(hz,bw,gain):
+    with LOCK:
+        if state['mode']!='idle': raise ValueError('Receiver busy; stop the scan, listening or radar first')
+        STOP.clear(); state.update(mode='analysing',message=f'Analysing {hz/1e6:.3f} MHz',error=None)
+    try:
+        result=capture_recognition(hz,bw,gain)
+        if result is None: raise ValueError('Analysis stopped')
+        return recognition_for(hz)
+    finally:
+        with LOCK: state.update(mode='idle',message='Receiver ready')
+
+def safe_stop(p):
+    if p and p.poll() is None:
+        try: p.send_signal(signal.SIGINT)
+        except ProcessLookupError: pass
+
+def parse_row(row):
+    if len(row)<8: return None
+    try:
+        lo,hi,step=float(row[2]),float(row[3]),float(row[4]); vals=[float(x) for x in row[6:]]
+        if not all(math.isfinite(x) for x in vals) or step<=0: return None
+        return (row[0].strip()+' '+row[1].strip(),lo,hi,step,vals)
+    except (ValueError,IndexError): return None
+
+def analyze(rows,threshold,fm,smart=False):
+    points=[]; found=[]
+    for _,lo,hi,step,vals in rows:
+        # Discard unreliable outer bins and the DC bin; use a local percentile
+        # baseline so broad tuner passband curvature isn't treated as a signal.
+        n=len(vals); margin=1; center=n//2
+        for i in range(margin,n-margin):
+            f=lo+i*step
+            if f<lo or f>=hi: continue
+            points.append([round(f),round(vals[i],2)])
+        active=[]
+        for i in range(margin,n-margin):
+            if abs(i-center)<=1: continue
+            window=sorted(vals[max(margin,i-18):min(n-margin,i+19)])
+            if len(window)<5: continue
+            base=window[int(.25*(len(window)-1))]
+            delta=vals[i]-base
+            if delta>=threshold: active.append((i,delta))
+        groups=[]
+        for item in active:
+            if not groups or item[0]-groups[-1][-1][0]>2: groups.append([item])
+            else: groups[-1].append(item)
+        for g in groups:
+            if len(g)<2 and not (smart and g[0][1]>=threshold+3): continue
+            i,d=max(g,key=lambda q:vals[q[0]])
+            freq=lo+i*step; grid=100000 if fm else max(5000,round(step/1000)*1000)
+            found.append((int(round(freq/grid)*grid),vals[i],max(x[1] for x in g),int((g[-1][0]-g[0][0]+1)*step)))
+    # Merge same frequency across overlapping FFT hops.
+    unique={}
+    for f,p,s,b in found:
+        if f not in unique or s>unique[f][2]: unique[f]=(f,p,s,b)
+    return sorted(points),list(unique.values())
+
+def commit_sweep(rows,sid,params):
+    global latest
+    if not rows: return []
+    fm=params['start']>=88 and params['end']<=108
+    points,found=analyze(rows,params['threshold'],fm,params.get('smart',False))
+    stamp=now()
+    with connect() as c:
+        accepted=[]; new=[]; seen=set()
+        for hz,p,s,b in sorted(found,key=lambda x:-x[2]):
+            tolerance=0 if fm else min(15000,max(2500,params['bin']*500))
+            match=c.execute('SELECT hz,ignored FROM signals WHERE hz BETWEEN ? AND ? ORDER BY abs(hz-?) LIMIT 1',(hz-tolerance,hz+tolerance,hz)).fetchone()
+            if match and match['ignored']: continue
+            if match: hz=match['hz']
+            if hz in seen: continue
+            seen.add(hz); accepted.append((hz,p,s,b))
+            if not match: new.append((hz,p,s,b))
+            c.execute('''INSERT INTO signals(hz,first_seen,last_seen,peak,snr,bandwidth) VALUES(?,?,?,?,?,?)
+            ON CONFLICT(hz) DO UPDATE SET last_seen=excluded.last_seen,hits=hits+1,peak=max(peak,excluded.peak),snr=max(snr,excluded.snr),bandwidth=excluded.bandwidth''',(hz,stamp,stamp,p,s,b))
+            ident=c.execute('SELECT id FROM signals WHERE hz=?',(hz,)).fetchone()[0]
+            c.execute('INSERT INTO observations(session_id,signal_id,seen,hz,peak,snr,bandwidth) VALUES(?,?,?,?,?,?,?)',(sid,ident,stamp,hz,p,s,b))
+        c.execute('UPDATE sessions SET sweeps=sweeps+1 WHERE id=?',(sid,))
+    found=accepted
+    with LOCK:
+        latest={'points':points,'time':stamp,'candidates':len(found),'peaks':[{'hz':f,'peak':p,'snr':s,'bandwidth':b} for f,p,s,b in sorted(found,key=lambda x:-x[2])],'session':sid,'sweep':state['sweep']+1}
+        state['sweep']+=1
+    return new
+
+def scan_worker(sid,params):
+    global proc
+    status='complete'; error=None; rows=[]; key=None; log=None
+    try:
+        cmd=['rtl_power','-f',f"{round(params['start']*1e6)}:{round(params['end']*1e6)}:{params['bin']*1000}",'-g',str(params['gain']),'-i',str(params['interval'])+'s','-c','20%']
+        if params['duration']: cmd+=['-e',str(params['duration']*60)+'s']
+        cmd+=['-']
+        log=open(DATA/'receiver.log','a'); p=subprocess.Popen(cmd,stdout=subprocess.PIPE,stderr=log,text=True,bufsize=1)
+        with LOCK:
+            proc=p
+            if STOP.is_set(): safe_stop(p)
+        for row in csv.reader(p.stdout):
+            item=parse_row(row)
+            if not item: continue
+            if key is not None and item[0]!=key:
+                commit_sweep(rows,sid,params); rows=[]
+            rows.append(item); key=item[0]
+            if STOP.is_set(): safe_stop(p)
+        # On normal expiry last sweep is complete; on manual interruption don't commit partial data.
+        rc=p.wait()
+        if rows and not STOP.is_set() and rc==0: commit_sweep(rows,sid,params)
+        if STOP.is_set(): status='stopped'
+        elif rc!=0: status='error'; error=f'rtl_power exited with code {rc}; see receiver.log'
+        elif state['sweep']==0: status='error'; error='No complete sweep received; check receiver.log'
+    except Exception as e: status='error'; error=str(e)
+    finally:
+        if log: log.close()
+        with connect() as c: c.execute('UPDATE sessions SET ended=?,status=? WHERE id=?',(now(),status,sid))
+        with LOCK:
+            proc=None; state.update(mode='idle',message='Scan '+status,error=error)
+
+def capture_band(params,deadline):
+    """Run one bounded rtl_power capture; never hold the dongle after return."""
+    global proc
+    seconds=params['interval']
+    if STOP.is_set() or (deadline and time.monotonic()+seconds+1>=deadline): return []
+    cmd=['rtl_power','-f',f"{round(params['start']*1e6)}:{round(params['end']*1e6)}:{params['bin']*1000}",'-g',str(params['gain']),'-i',str(seconds)+'s','-e',str(seconds)+'s','-c','20%','-']
+    with tempfile.TemporaryFile(mode='w+t') as output, open(DATA/'receiver.log','a') as log:
+        with LOCK:
+            if STOP.is_set(): return []
+            p=subprocess.Popen(cmd,stdout=output,stderr=log,text=True); proc=p
+        try:
+            limit=time.monotonic()+max(20,seconds*3+10)
+            while p.poll() is None:
+                if STOP.wait(.1) or (deadline and time.monotonic()>=deadline): return []
+                if time.monotonic()>=limit: raise RuntimeError('Receiver sweep timed out; see receiver.log')
+            if STOP.is_set(): return []
+            if p.returncode!=0: raise RuntimeError(f'rtl_power exited with code {p.returncode}; see receiver.log')
+            output.seek(0); groups={}
+            for raw in csv.reader(output):
+                r=parse_row(raw)
+                if r: groups.setdefault(r[0],[]).append(r)
+            if not groups: raise RuntimeError('No sweep data received; see receiver.log')
+            return list(groups.values())[0]
+        finally:
+            safe_stop(p)
+            try: p.wait(timeout=2)
+            except subprocess.TimeoutExpired: p.kill(); p.wait()
+            with LOCK: proc=None
+
+def smart_worker(sid,params):
+    status='complete'; error=None
+    deadline=time.monotonic()+params['duration']*60 if params['duration'] else None
+    plan=band_plan(params['start'],params['end']); cycle=0; checked={}; recognised={}
+    def expired(): return STOP.is_set() or (deadline is not None and time.monotonic()+params['interval']+1>=deadline)
+    try:
+        while not expired():
+            cycle+=1
+            for i,(a,b) in enumerate(plan):
+                if expired(): break
+                band=dict(params,start=a,end=b)
+                with LOCK: state.update(message=f'Discovery · band {i+1}/{len(plan)}',band=[a,b],cycle=cycle,phase='sweep')
+                sweep=capture_band(band,deadline)
+                if not sweep: break
+                new=commit_sweep(sweep,sid,band)
+                # Limit analysis overhead and revisit previously detected signals in later cycles.
+                with LOCK: peaks=list(latest.get('peaks',[]))
+                candidates=[p for p in peaks if time.monotonic()-checked.get(p['hz'],-1e9)>120]
+                fresh={p[0] for p in new}; candidates.sort(key=lambda p:(p['hz'] not in fresh,checked.get(p['hz'],-1e9),-p['snr']))
+                for candidate in candidates[:2]:
+                    if expired(): break
+                    hz=candidate['hz']; f=hz/1e6; checked[hz]=time.monotonic()
+                    lo=max(24,min(1749,f-.4)); hi=lo+1
+                    # Offset centre so the target is not on the DC bin.
+                    with LOCK: state.update(message=f'Checking {f:.3f} MHz',phase='verify',band=[lo,hi])
+                    detail=capture_band(dict(params,start=lo,end=hi,bin=5,interval=min(5,params['interval'])),deadline)
+                    if not detail: break
+                    _,peaks2=analyze(detail,params['threshold'],False,True)
+                    tol=max(10000,min(100000,candidate['bandwidth']//2+params['bin']*1000))
+                    matches=[p for p in peaks2 if abs(p[0]-hz)<=tol]
+                    with connect() as c: c.execute('INSERT INTO checks(session_id,hz,seen,detected,snr) VALUES(?,?,?,?,?)',(sid,hz,now(),int(bool(matches)),max((p[2] for p in matches),default=None)))
+                    if params.get('auto_analyse') and matches and time.monotonic()-recognised.get(hz,-1e9)>600 and not STOP.is_set() and (deadline is None or time.monotonic()+15<deadline):
+                        recognised[hz]=time.monotonic()
+                        with LOCK: state.update(message=f'Analysing {f:.3f} MHz',phase='recognition')
+                        try: capture_recognition(hz,max(matches,key=lambda p:p[2])[3],params['gain'])
+                        except (RuntimeError,ValueError,OSError,subprocess.TimeoutExpired) as e:
+                            with open(DATA/'receiver.log','a') as log: log.write(f'Analysis skipped: {e}\n')
+            # No tight loop when an incomplete band is returned near expiry.
+            if expired(): break
+        if STOP.is_set(): status='stopped'
+        elif state['sweep']==0: status='error'; error='No complete sweep received; increase session duration or check receiver.log'
+    except Exception as e: status='error'; error=str(e)
+    finally:
+        with connect() as c: c.execute('UPDATE sessions SET ended=?,status=? WHERE id=?',(now(),status,sid))
+        with LOCK: state.update(mode='idle',message='Scan '+status,error=error,phase=None,band=None)
+
+def start_scan(body):
+    global latest
+    params={k:float(body.get(k,d)) for k,d in [('start',88),('end',108),('gain',29.7),('threshold',6),('interval',5),('duration',60),('bin',25)]}
+    if not all(math.isfinite(v) for v in params.values()): raise ValueError('Invalid scan settings')
+    for k in ('interval','duration','bin'): params[k]=int(params[k])
+    params['smart']=str(body.get('smart','false')).lower() in ('true','1','on','smart')
+    params['auto_analyse']=str(body.get('auto_analyse','false')).lower() in ('true','1','on')
+    if not (24<=params['start']<params['end']<=1750 and .5<=params['end']-params['start']<=(1726 if params['smart'] else 100) and 0<=params['gain']<=49.6 and 3<=params['threshold']<=30 and 2<=params['interval']<=60 and 0<=params['duration']<=1440 and 5<=params['bin']<=100): raise ValueError('Check settings: 24–1750 MHz, span 0.5–100 MHz (or full range in smart mode), duration 0–1440 min, gain 0–49.6 dB, threshold 3–30 dB')
+    with LOCK:
+        if state['mode']!='idle': raise ValueError('Receiver busy; stop current operation first')
+        STOP.clear(); latest={'points':[],'time':None}
+        with connect() as c: sid=c.execute('INSERT INTO sessions(started,status,params) VALUES(?,?,?)',(now(),'running',json.dumps(params))).lastrowid
+        state.update(mode='scanning',session=sid,message='Scanning',sweep=0,started=time.time(),params=params,error=None,phase=None,band=None,cycle=0)
+        threading.Thread(target=smart_worker if params['smart'] else scan_worker,args=(sid,params),daemon=True).start()
+
+def stop_scan():
+    with LOCK:
+        if state['mode']=='scanning': STOP.set(); safe_stop(proc); state['message']='Stopping after current sweep…'
+
+def health():
+    try: temp=round(int(Path('/sys/class/thermal/thermal_zone0/temp').read_text())/1000,1)
+    except Exception: temp=None
+    mem={}
+    for line in Path('/proc/meminfo').read_text().splitlines():
+        parts=line.split(); mem[parts[0].rstrip(':')]=int(parts[1])
+    d=shutil.disk_usage(DATA)
+    return {'temp':temp,'memory':round(100*(1-mem['MemAvailable']/mem['MemTotal']),1),'disk':round(100*d.used/d.total,1),'free_gb':round(d.free/1e9,1),'load':round(os.getloadavg()[0],2)}
+
+def get_status():
+    with LOCK: result=dict(state)
+    with connect() as c:
+        result['total']=c.execute('SELECT count(*) FROM signals').fetchone()[0]
+        result['hits']=c.execute('SELECT count(*) FROM observations').fetchone()[0]
+        result['session_hits']=c.execute('SELECT count(DISTINCT signal_id) FROM observations WHERE session_id=?',(result['session'],)).fetchone()[0]
+    result['health']=health(); result['version']='0.5.1'; return result
+
+def rows(q,args=()):
+    with connect() as c: return [dict(x) for x in c.execute(q,args).fetchall()]
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version='HTTP/1.0'
+    def log_message(self,*args): pass
+    def authorized(self):
+        expected='Basic '+base64.b64encode((AUTH['username']+':'+AUTH['password']).encode()).decode()
+        if hmac.compare_digest(self.headers.get('Authorization',''),expected): return True
+        self.send_response(401); self.send_header('WWW-Authenticate','Basic realm="SignalHunter LAN"'); self.send_header('Content-Length','0'); self.end_headers(); return False
+    def reply(self,obj,code=200):
+        body=json.dumps(obj).encode(); self.send_response(code); self.send_header('Content-Type','application/json'); self.send_header('Cache-Control','no-store'); self.send_header('Content-Length',str(len(body))); self.end_headers(); self.wfile.write(body)
+    def do_GET(self):
+        if not self.authorized(): return
+        u=urlparse(self.path); p=u.path; q=parse_qs(u.query)
+        if p=='/api/radar': return self.reply(radar.status())
+        if p=='/api/radar/history': return self.reply(radar.history())
+        if p=='/api/status': return self.reply(get_status())
+        if p=='/api/spectrum':
+            with LOCK: return self.reply(latest)
+        if p=='/api/signals':
+            result=rows('SELECT signals.*, (SELECT count(*) FROM checks WHERE checks.hz=signals.hz AND detected=1) AS confirmations FROM signals ORDER BY favorite DESC,last_seen DESC LIMIT 1000')
+            for item in result:
+                item['category']=category(item['hz'],item['bandwidth'])
+                item['recognition']=recognition_for(item['hz'])
+            return self.reply(result)
+        if p=='/api/signal/details':
+            try:
+                hz=int(q.get('hz',['0'])[0])
+                if not 24_000_000<=hz<=1_750_000_000: raise ValueError()
+            except ValueError: return self.reply({'error':'Invalid frequency'},400)
+            return self.reply(signal_details(hz))
+        if p=='/api/report':
+            try: sid=int(q.get('session',['0'])[0])
+            except ValueError: return self.reply({'error':'Invalid session'},400)
+            sessions=rows('SELECT * FROM sessions WHERE id=?',(sid,))
+            if not sessions: return self.reply({'error':'Session not found'},404)
+            report=rows('''SELECT o.hz,count(*) AS hits,max(o.snr) AS snr,max(o.peak) AS peak,max(o.bandwidth) AS bandwidth,min(o.seen) AS first_seen,max(o.seen) AS last_seen, (SELECT count(*) FROM checks k WHERE k.session_id=o.session_id AND k.hz=o.hz AND k.detected=1) AS confirmations FROM observations o WHERE o.session_id=? GROUP BY o.hz ORDER BY snr DESC''',(sid,))
+            counts=rows('SELECT count(*) AS checks,coalesce(sum(detected),0) AS positive FROM checks WHERE session_id=?',(sid,))[0]
+            return self.reply({'session':sessions[0],'signals':report,**counts})
+        if p=='/api/history': return self.reply(rows('SELECT s.*, (SELECT count(DISTINCT signal_id) FROM observations WHERE session_id=s.id) AS discoveries FROM sessions s ORDER BY id DESC LIMIT 100'))
+        if p=='/api/observations':
+            try: sid=int(q.get('session',['0'])[0]); return self.reply(rows('SELECT hz,seen,peak,snr,bandwidth FROM observations WHERE session_id=? ORDER BY seen DESC LIMIT 2000',(sid,)))
+            except ValueError: return self.reply({'error':'Invalid session'},400)
+        if p=='/api/audio': return self.audio(q)
+        if p in ('/leaflet.js','/leaflet.css','/images/layers.png','/images/layers-2x.png','/images/marker-icon.png','/images/marker-icon-2x.png','/images/marker-shadow.png'):
+            path=Path('/usr/share/javascript/leaflet')/p.lstrip('/')
+            if not path.is_file(): return self.reply({'error':'Map library missing'},404)
+            data=path.read_bytes(); self.send_response(200); self.send_header('Content-Type', 'image/png' if p.endswith('.png') else 'text/css' if p.endswith('.css') else 'application/javascript'); self.send_header('Content-Length',str(len(data))); self.end_headers(); self.wfile.write(data); return
+        if p=='/radar.js':
+            data=(ROOT/'web'/'radar.js').read_bytes(); self.send_response(200); self.send_header('Content-Type','application/javascript'); self.send_header('Content-Length',str(len(data))); self.send_header('Cache-Control','no-cache'); self.end_headers(); self.wfile.write(data); return
+        if p in ('/','/app.js','/style.css'):
+            name={'/':'index.html','/app.js':'app.js','/style.css':'style.css'}[p]; data=(ROOT/'web'/name).read_bytes()
+            self.send_response(200); self.send_header('Content-Type',{'/':'text/html; charset=utf-8','/app.js':'application/javascript','/style.css':'text/css'}[p]); self.send_header('Content-Length',str(len(data))); self.send_header('Cache-Control','no-cache'); self.end_headers(); self.wfile.write(data); return
+        self.reply({'error':'Not found'},404)
+    def do_POST(self):
+        if not self.authorized(): return
+        # Only same-origin UI posts, no cross-site control through simple forms.
+        if self.headers.get('Content-Type','').split(';')[0]!='application/json': return self.reply({'error':'JSON required'},415)
+        try:
+            length=int(self.headers.get('Content-Length','0'))
+            if not 0<=length<=8192: raise ValueError('Invalid request length')
+            body=json.loads(self.rfile.read(length) or b'{}'); p=urlparse(self.path).path
+            if p=='/api/radar/start': radar.start(body)
+            elif p=='/api/radar/stop': radar.request_stop()
+            elif p=='/api/radar/location': radar.save_location(body)
+            elif p=='/api/radar/postcode': return self.reply({'location':radar.lookup_postcode(body)})
+            elif p=='/api/scan/start': start_scan(body)
+            elif p=='/api/scan/stop': stop_scan()
+            elif p=='/api/audio/stop':
+                with LOCK:
+                    if state['mode']=='listening': audio_stop.set(); safe_stop(audio_proc)
+            elif p=='/api/signal/analyse':
+                hz=int(body['hz']); bw=int(body.get('bandwidth',25000)); gain=float(body.get('gain',29.7))
+                if not 24_000_000<=hz<=1_750_000_000 or not 0<=gain<=49.6 or not 0<=bw<=2_000_000: raise ValueError('Invalid analysis settings')
+                try: return self.reply({'recognition':manual_recognition(hz,bw,gain)})
+                except (RuntimeError,OSError,subprocess.TimeoutExpired) as e: return self.reply({'error':str(e)},503)
+            elif p=='/api/signal/ignore':
+                with connect() as c: c.execute('UPDATE signals SET ignored=? WHERE id=?',(int(bool(body['ignored'])),int(body['id'])))
+            elif p=='/api/signal/update':
+                ident=int(body['id']); label=str(body.get('label',''))[:100]; favorite=int(bool(body.get('favorite')))
+                with connect() as c: c.execute('UPDATE signals SET label=?,favorite=? WHERE id=?',(label,favorite,ident))
+            else: return self.reply({'error':'Not found'},404)
+            return self.reply({'ok':True})
+        except (ValueError,KeyError,TypeError) as e: return self.reply({'error':str(e)},400)
+    def audio(self,q):
+        global audio_proc
+        try: f=float(q.get('f',['0'])[0]); gain=float(q.get('gain',['29.7'])[0])
+        except ValueError: return self.reply({'error':'Invalid frequency'},400)
+        mode=q.get('mode',['wbfm'])[0]
+        if not math.isfinite(f) or not 0<=gain<=49.6 or mode not in audio_modes(f*1e6): return self.reply({'error':'Audio mode unavailable for this frequency'},400)
+        if mode!='wbfm' and q.get('permitted',['0'])[0]!='1': return self.reply({'error':'Confirm permitted reception first'},400)
+        sample_rate={'wbfm':'200k','fm':'24k','am':'24k','usb':'12k','lsb':'12k'}[mode]
+        out_rate={'wbfm':'48k','fm':'24k','am':'24k','usb':'12k','lsb':'12k'}[mode]
+        with LOCK:
+            if state['mode']!='idle': return self.reply({'error':'Receiver busy; stop the scan first'},409)
+            audio_stop.clear(); state.update(mode='listening',message=f'Listening to {f:.3f} MHz',error=None)
+        a=b=None
+        try:
+            a=subprocess.Popen(['rtl_fm','-f',str(round(f*1e6)),'-M',mode,'-g',str(gain),'-s',sample_rate,'-r',out_rate,'-'],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
+            with LOCK:
+                audio_proc=a
+                if audio_stop.is_set(): safe_stop(a)
+            b=subprocess.Popen(['ffmpeg','-hide_banner','-loglevel','error','-f','s16le','-ar',str(int(float(out_rate[:-1])*1000)),'-ac','1','-i','pipe:0','-ar','48000','-f','mp3','-b:a','96k','pipe:1'],stdin=a.stdout,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL); a.stdout.close()
+            self.send_response(200); self.send_header('Content-Type','audio/mpeg'); self.send_header('Cache-Control','no-store'); self.end_headers()
+            while not audio_stop.is_set():
+                chunk=b.stdout.read(4096)
+                if not chunk: break
+                self.wfile.write(chunk); self.wfile.flush()
+        except (BrokenPipeError,ConnectionResetError): pass
+        except Exception as e:
+            with LOCK: state['error']=str(e)
+        finally:
+            for p in (b,a):
+                if p:
+                    p.terminate() if p.poll() is None else None
+                    try:p.wait(timeout=2)
+                    except subprocess.TimeoutExpired:p.kill();p.wait()
+            with LOCK: audio_proc=None; state.update(mode='idle',message='Receiver ready')
+
+if __name__=='__main__':
+    with connect() as c: c.execute("UPDATE sessions SET status='interrupted',ended=? WHERE status='running'",(now(),))
+    ThreadingHTTPServer(('0.0.0.0',int(os.environ.get('PORT','8080'))),Handler).serve_forever()
