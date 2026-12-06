@@ -1,9 +1,7 @@
-## V0.5.6 — Aircraft radar reception monitor
+## V0.5.7 — Flight inspector and live history refresh
 
-- Live meter for recent aircraft RSSI and decoder mean/peak signal strength.
-- Noise, gain, processed samples/blocks, dropped samples, candidate preambles and valid message counts when available.
-- Reception status distinguishes decoder activity from decoded aircraft and missing/stale statistics.
-- Lower manual radar gain choices for external amplifiers.
-- No extra SDR capture or new dependencies; existing map lifecycle and scanner unchanged.
-
-Physical receiver testing is still required. A missing RSSI does not prove there is no RF energy. Statistics update at the decoder cadence.
+- Left-hand aircraft details panel, selected trail highlight, follow and fit controls, altitude and speed charts.
+- Optional online aircraft metadata, callsign route reference and credited linked photo thumbnails via adsbdb and Planespotters.
+- Local aircraft history auto-refresh every five seconds and saved count, including aircraft without positions.
+- Local positions and flight trails remain sourced from your receiver. Trails are live-session only; persistent history is summary records. Online results may be missing or outdated; no live schedules or full global flight paths.
+- Existing map tile lifecycle and receiver operation retained. No new dependencies.

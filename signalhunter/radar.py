@@ -3,6 +3,7 @@ import json, math, os, re, sqlite3, subprocess, tempfile, threading, time
 from pathlib import Path
 from urllib.request import urlopen, Request
 from urllib.error import HTTPError, URLError
+from urllib.parse import urlparse
 from datetime import datetime, timezone
 
 def stamp(): return datetime.now(timezone.utc).isoformat(timespec='seconds')
@@ -48,6 +49,46 @@ def reception_stats(raw):
             'strong_percent':round(100*strong/n,1) if n and strong is not None and strong<=n else None,
             'bad_tuner':raw.get('bad_tuner') is True}
 
+def obj(v): return v if isinstance(v,dict) else {}
+def short(v): return v.strip()[:160] if isinstance(v,str) else ''
+def safe_https(v,hosts):
+    if not isinstance(v,str) or len(v)>2048: return ''
+    try:
+        u=urlparse(v); host=u.hostname or ''
+        return v if u.scheme=='https' and not u.username and not u.password and u.port in (None,443) and any(host==h or host.endswith('.'+h) for h in hosts) else ''
+    except ValueError: return ''
+
+def external_json(url):
+    try:
+        req=Request(url,headers={'Accept':'application/json','User-Agent':'SignalHunter-SDR/0.5.7 (https://github.com/shrek1802/SignalHunter-SDR)'})
+        with urlopen(req,timeout=4) as r: return obj(json.loads(r.read(262144)))
+    except (OSError,ValueError,TypeError): return {}
+
+def aircraft_metadata(hexcode,callsign,fetch=None):
+    if not re.fullmatch(r'[0-9a-f]{6}',hexcode): return {}
+    fetch=fetch or external_json
+    raw=obj(obj(fetch('https://api.adsbdb.com/v0/aircraft/'+hexcode)).get('response'))
+    a=obj(raw.get('aircraft'))
+    if short(a.get('mode_s')).lower()!=hexcode: a={}
+    result={'aircraft':{k:short(a.get(k)) for k in ('registration','type','icao_type','manufacturer','registered_owner','registered_owner_country_name')} if a else None,'route':None,'photo':None}
+    if re.fullmatch(r'[A-Z0-9]{2,8}',callsign):
+        raw=obj(obj(fetch('https://api.adsbdb.com/v0/callsign/'+callsign)).get('response'))
+        r=obj(raw.get('flightroute'))
+        if callsign in {short(r.get(k)).upper() for k in ('callsign','callsign_icao','callsign_iata')}:
+            def airport(v):
+                v=obj(v);return {k:short(v.get(k)) for k in ('iata_code','icao_code','name','municipality','country_name')}
+            origin,dest=airport(r.get('origin')),airport(r.get('destination'))
+            if (origin['iata_code'] or origin['icao_code']) and (dest['iata_code'] or dest['icao_code']):
+                result['route']={'origin':origin,'destination':dest,'airline':short(obj(r.get('airline')).get('name')),'flight_number':short(r.get('callsign_iata'))}
+    photos=obj(fetch('https://api.planespotters.net/pub/photos/hex/'+hexcode)).get('photos')
+    if isinstance(photos,list):
+        for p in photos[:10]:
+            p=obj(p);thumb=safe_https(obj(p.get('thumbnail')).get('src'),('plnspttrs.net','planespotters.net'))
+            link=safe_https(p.get('link'),('planespotters.net',));credit=short(p.get('photographer'))
+            if thumb and link and credit:
+                result['photo']={'url':thumb,'link':link,'credit':credit};break
+    return result
+
 class Radar:
     def __init__(self,data,db,lock,state):
         self.data=data; self.db=db; self.lock=lock; self.state=state
@@ -55,7 +96,7 @@ class Radar:
         self.config=data/'radar-location.json'; self.location=None
         try: self.location=json.loads(self.config.read_text())
         except (OSError,ValueError): pass
-        self.stop=threading.Event(); self.process=None; self.reception=None; self.reception_at=None; self.frame={'aircraft':[],'messages':0,'rate':0,'range':None,'unique':0,'updated':None}; self.trails={}; self.last_store=0; self.last_messages=None; self.saved=set(); self.unique=set(); self.max_range=None
+        self.lookup_lock=threading.Lock(); self.stop=threading.Event(); self.process=None; self.reception=None; self.reception_at=None; self.frame={'aircraft':[],'messages':0,'rate':0,'range':None,'unique':0,'updated':None}; self.trails={}; self.last_store=0; self.last_messages=None; self.saved=set(); self.unique=set(); self.max_range=None
         with sqlite3.connect(db,timeout=10) as c:
             c.execute('CREATE TABLE IF NOT EXISTS aircraft_history(hex TEXT PRIMARY KEY, flight TEXT, first_seen TEXT, last_seen TEXT, altitude TEXT, speed REAL, distance REAL)')
     def lookup_postcode(self,body):
@@ -106,13 +147,13 @@ class Radar:
         for a in raw.get('aircraft',[])[:2000]:
             ident=str(a.get('hex','')).lower()
             if not re.fullmatch(r'~?[0-9a-f]{6}',ident) or not number(a.get('seen')) or a['seen']>60: continue
-            item={k:a.get(k) for k in ('hex','flight','alt_baro','gs','track','baro_rate','rssi','seen','seen_pos','lat','lon','r','t')}; item['hex']=ident; item['flight']=str(a.get('flight','') or '').strip()[:12]
+            item={k:a.get(k) for k in ('hex','flight','alt_baro','gs','track','baro_rate','rssi','seen','seen_pos','lat','lon','r','t','alt_geom','geom_rate','squawk','category','messages')}; item['hex']=ident; item['flight']=str(a.get('flight','') or '').strip()[:12]
             item['distance']=None
             if number(item['lat']) and number(item['lon']) and abs(item['lat'])<=90 and abs(item['lon'])<=180 and number(item['seen_pos']) and item['seen_pos']<=60:
                 if loc:
                     item['distance']=round(distance(loc['lat'],loc['lon'],item['lat'],item['lon']),1); self.max_range=max(self.max_range or 0,item['distance'])
-                trail=self.trails.setdefault(ident,[]); pt=[item['lat'],item['lon'],item['alt_baro']]
-                if not trail or trail[-1]!=pt: trail.append(pt); del trail[:-120]
+                trail=self.trails.setdefault(ident,[]); pt=[item['lat'],item['lon'],item['alt_baro'],round(t,1),item['gs']]
+                if not trail or trail[-1][:3]!=pt[:3]: trail.append(pt); del trail[:-600]
                 item['trail']=list(trail)
             else: item.update(lat=None,lon=None,trail=[])
             aircraft.append(item); self.unique.add(ident)
@@ -165,6 +206,15 @@ class Radar:
             return {**self.frame,'running':running,'error':self.state.get('error') if self.state['mode'] in ('radar','idle') else None,'location':self.location,'available':self.binary.is_file(),
                     'reception':self.reception if fresh else None,'reception_age':age if running else None,
                     'live_rssi':round(max(recent),1) if recent else None}
+    def lookup(self,hexcode):
+        if not re.fullmatch(r'[0-9a-f]{6}',hexcode): raise ValueError('Invalid aircraft address')
+        with self.lock:
+            a=next((a for a in self.frame['aircraft'] if a['hex']==hexcode),None)
+            if a is None: raise ValueError('Aircraft is no longer in local reception')
+            callsign=a['flight'].upper()
+        if not self.lookup_lock.acquire(blocking=False): raise ValueError('Another aircraft lookup is running; try again')
+        try: return aircraft_metadata(hexcode,callsign)
+        finally: self.lookup_lock.release()
     def history(self):
         with sqlite3.connect(self.db,timeout=10) as c:
             c.row_factory=sqlite3.Row; return [dict(r) for r in c.execute('SELECT * FROM aircraft_history ORDER BY last_seen DESC LIMIT 500')]

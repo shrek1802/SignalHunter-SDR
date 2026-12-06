@@ -69,3 +69,7 @@ CB UK/CEPT 80 channel presets and manual channel picker. Use narrow FM for UK ch
 ## V0.5.6
 
 Aircraft radar reception monitor: recent aircraft RSSI, decoder mean/peak power and optional noise, candidate preambles, valid messages, processed samples or blocks, losses, reported gain and strong-message percentage. The statistics refresh at the decoder's own cadence. Missing values remain unavailable, not zero; candidate preambles are not proof of valid aircraft. Lower manual gain options are available before starting radar. No additional dependencies.
+
+## V0.5.7
+
+Aircraft inspector on the left, optional on-demand aircraft and callsign metadata from adsbdb and credited linked Planespotters thumbnails, local altitude/speed history, selected trail highlight and follow controls. History refreshes every five seconds while the radar page is open. Routes are reference lookups rather than live schedules. Online lookup sends only selected aircraft identifiers; no receiver coordinates, tracking feed or third-party database are uploaded. Local trails remain session-only, and saved history remains aircraft summaries. No additional dependencies.
