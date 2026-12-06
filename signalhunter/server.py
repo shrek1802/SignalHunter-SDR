@@ -3,6 +3,7 @@
 import os, json, sqlite3, threading, time, subprocess, signal, csv, math, statistics, secrets, base64, hmac, shutil, re, tempfile
 from pathlib import Path
 from radar import Radar
+import updater
 from recognition import classify, RATE
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
@@ -12,7 +13,7 @@ DATA=Path(os.environ.get('SIGNALHUNTER_DATA',str(Path.home()/'signalhunter'/'dat
 DATA.mkdir(parents=True,exist_ok=True)
 DB=DATA/'signals.db'; CONFIG=DATA/'config.json'
 if not CONFIG.exists():
-    CONFIG.write_text(json.dumps({'username':'shrek','password':secrets.token_urlsafe(12)})); CONFIG.chmod(0o600)
+    CONFIG.write_text(json.dumps({'username':'admin','password':secrets.token_urlsafe(12)})); CONFIG.chmod(0o600)
 AUTH=json.loads(CONFIG.read_text()); LOCK=threading.RLock(); STOP=threading.Event()
 state={'mode':'idle','session':None,'message':'Receiver ready','sweep':0,'started':None,'params':{},'error':None}; latest={'points':[],'time':None}; proc=None; audio_proc=None; audio_stop=threading.Event()
 
@@ -93,7 +94,7 @@ def capture_recognition(hz,bw,gain):
 
 def manual_recognition(hz,bw,gain):
     with LOCK:
-        if state['mode']!='idle': raise ValueError('Receiver busy; stop the scan, listening or radar first')
+        if updater.pending() or state['mode']!='idle': raise ValueError('Receiver busy; stop the scan, listening or radar first')
         STOP.clear(); state.update(mode='analysing',message=f'Analysing {hz/1e6:.3f} MHz',error=None)
     try:
         result=capture_recognition(hz,bw,gain)
@@ -290,7 +291,7 @@ def start_scan(body):
     params['auto_analyse']=str(body.get('auto_analyse','false')).lower() in ('true','1','on')
     if not (24<=params['start']<params['end']<=1750 and .5<=params['end']-params['start']<=(1726 if params['smart'] else 100) and 0<=params['gain']<=49.6 and 3<=params['threshold']<=30 and 2<=params['interval']<=60 and 0<=params['duration']<=1440 and 5<=params['bin']<=100): raise ValueError('Check settings: 24–1750 MHz, span 0.5–100 MHz (or full range in smart mode), duration 0–1440 min, gain 0–49.6 dB, threshold 3–30 dB')
     with LOCK:
-        if state['mode']!='idle': raise ValueError('Receiver busy; stop current operation first')
+        if updater.pending() or state['mode']!='idle': raise ValueError('Receiver busy; stop current operation first')
         STOP.clear(); latest={'points':[],'time':None}
         with connect() as c: sid=c.execute('INSERT INTO sessions(started,status,params) VALUES(?,?,?)',(now(),'running',json.dumps(params))).lastrowid
         state.update(mode='scanning',session=sid,message='Scanning',sweep=0,started=time.time(),params=params,error=None,phase=None,band=None,cycle=0)
@@ -315,7 +316,7 @@ def get_status():
         result['total']=c.execute('SELECT count(*) FROM signals').fetchone()[0]
         result['hits']=c.execute('SELECT count(*) FROM observations').fetchone()[0]
         result['session_hits']=c.execute('SELECT count(DISTINCT signal_id) FROM observations WHERE session_id=?',(result['session'],)).fetchone()[0]
-    result['health']=health(); result['version']='0.5.1'; return result
+    result['health']=health(); result['version']='0.5.2'; return result
 
 def rows(q,args=()):
     with connect() as c: return [dict(x) for x in c.execute(q,args).fetchall()]
@@ -332,6 +333,10 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if not self.authorized(): return
         u=urlparse(self.path); p=u.path; q=parse_qs(u.query)
+        if p=='/api/update/status': return self.reply(updater.status())
+        if p=='/api/update/check':
+            try: return self.reply(updater.release('0.5.2'))
+            except Exception as e: return self.reply({'error':'GitHub release check failed: '+str(e)},503)
         if p=='/api/radar': return self.reply(radar.status())
         if p=='/api/radar/history': return self.reply(radar.history())
         if p=='/api/status': return self.reply(get_status())
@@ -380,7 +385,17 @@ class Handler(BaseHTTPRequestHandler):
             length=int(self.headers.get('Content-Length','0'))
             if not 0<=length<=8192: raise ValueError('Invalid request length')
             body=json.loads(self.rfile.read(length) or b'{}'); p=urlparse(self.path).path
-            if p=='/api/radar/start': radar.start(body)
+            if p=='/api/update/install':
+                with LOCK:
+                    if state['mode']!='idle': raise ValueError('Stop scanning, listening or radar first')
+                    if not Path('/etc/systemd/system/signalhunter-update.path').is_file(): raise ValueError('Update service is not installed; run setup-updater.sh')
+                    updater.queue(str(body['version']),'0.5.2')
+                return self.reply({'ok':True},202)
+            if updater.pending(): return self.reply({'error':'Software update in progress'},409)
+            if p=='/api/radar/start':
+                with LOCK:
+                    if updater.pending(): raise ValueError('Software update in progress')
+                    radar.start(body)
             elif p=='/api/radar/stop': radar.request_stop()
             elif p=='/api/radar/location': radar.save_location(body)
             elif p=='/api/radar/postcode': return self.reply({'location':radar.lookup_postcode(body)})
@@ -412,7 +427,7 @@ class Handler(BaseHTTPRequestHandler):
         sample_rate={'wbfm':'200k','fm':'24k','am':'24k','usb':'12k','lsb':'12k'}[mode]
         out_rate={'wbfm':'48k','fm':'24k','am':'24k','usb':'12k','lsb':'12k'}[mode]
         with LOCK:
-            if state['mode']!='idle': return self.reply({'error':'Receiver busy; stop the scan first'},409)
+            if updater.pending() or state['mode']!='idle': return self.reply({'error':'Receiver busy or update in progress'},409)
             audio_stop.clear(); state.update(mode='listening',message=f'Listening to {f:.3f} MHz',error=None)
         a=b=None
         try:
