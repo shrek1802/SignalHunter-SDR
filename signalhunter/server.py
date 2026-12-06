@@ -4,7 +4,7 @@ import os, json, sqlite3, threading, time, subprocess, signal, csv, math, statis
 from pathlib import Path
 from radar import Radar
 import updater
-from recognition import classify, RATE
+from recognition import classify, RATE, signal_type
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 from datetime import datetime, timezone
@@ -18,8 +18,12 @@ AUTH=json.loads(CONFIG.read_text()); LOCK=threading.RLock(); STOP=threading.Even
 state={'mode':'idle','session':None,'message':'Receiver ready','sweep':0,'started':None,'params':{},'error':None}; latest={'points':[],'time':None}; proc=None; audio_proc=None; audio_stop=threading.Event()
 
 def now(): return datetime.now(timezone.utc).isoformat(timespec='seconds')
+class ClosingConnection(sqlite3.Connection):
+    def __exit__(self,*args):
+        try: return super().__exit__(*args)
+        finally: self.close()
 def connect():
-    c=sqlite3.connect(DB,timeout=10); c.row_factory=sqlite3.Row; return c
+    c=sqlite3.connect(DB,timeout=10,factory=ClosingConnection); c.row_factory=sqlite3.Row; return c
 with connect() as c:
     c.executescript('''PRAGMA journal_mode=WAL;
     CREATE TABLE IF NOT EXISTS sessions(id INTEGER PRIMARY KEY, started TEXT, ended TEXT, status TEXT, params TEXT, sweeps INTEGER DEFAULT 0);
@@ -316,10 +320,24 @@ def get_status():
         result['total']=c.execute('SELECT count(*) FROM signals').fetchone()[0]
         result['hits']=c.execute('SELECT count(*) FROM observations').fetchone()[0]
         result['session_hits']=c.execute('SELECT count(DISTINCT signal_id) FROM observations WHERE session_id=?',(result['session'],)).fetchone()[0]
-    result['health']=health(); result['version']='0.5.2'; return result
+    result['health']=health(); result['version']='0.5.3'; return result
 
 def rows(q,args=()):
     with connect() as c: return [dict(x) for x in c.execute(q,args).fetchall()]
+
+def compare_sessions(a,b):
+    if a==b: raise ValueError('Choose two different sessions')
+    sessions=[]; measurements=[]
+    for sid in (a,b):
+        r=rows('SELECT * FROM sessions WHERE id=?',(sid,))
+        if not r or r[0]['status'] not in ('complete','stopped'): raise ValueError('Choose finished scan sessions')
+        sessions.append(r[0]); measurements.append({x['hz']:x for x in rows('SELECT hz,avg(snr) AS snr,count(*) AS hits FROM observations WHERE session_id=? GROUP BY hz',(sid,))})
+    pa,pb=(json.loads(s['params']) for s in sessions)
+    keys=('start','end','gain','threshold','bin','interval','smart')
+    mismatches=[k for k in keys if pa.get(k,False if k=='smart' else None)!=pb.get(k,False if k=='smart' else None)]
+    aa,bb=measurements; common=sorted(aa.keys() & bb.keys())
+    details=[{'hz':hz,'a':round(aa[hz]['snr'],2),'b':round(bb[hz]['snr'],2),'delta':round(bb[hz]['snr']-aa[hz]['snr'],2)} for hz in common]
+    return {'sessions':sessions,'mismatches':mismatches,'counts':[len(aa),len(bb)],'common':len(common),'only_a':len(aa.keys()-bb.keys()),'only_b':len(bb.keys()-aa.keys()),'median_delta':round(statistics.median(x['delta'] for x in details),2) if details else None,'details':details[:1000]}
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version='HTTP/1.0'
@@ -335,18 +353,21 @@ class Handler(BaseHTTPRequestHandler):
         u=urlparse(self.path); p=u.path; q=parse_qs(u.query)
         if p=='/api/update/status': return self.reply(updater.status())
         if p=='/api/update/check':
-            try: return self.reply(updater.release('0.5.2'))
+            try: return self.reply(updater.release('0.5.3'))
             except Exception as e: return self.reply({'error':'GitHub release check failed: '+str(e)},503)
         if p=='/api/radar': return self.reply(radar.status())
         if p=='/api/radar/history': return self.reply(radar.history())
         if p=='/api/status': return self.reply(get_status())
         if p=='/api/spectrum':
-            with LOCK: return self.reply(latest)
+            with LOCK: frame=dict(latest)
+            frame['peaks']=[dict(p,type=signal_type(recognition_for(p['hz']))) for p in frame.get('peaks',[])]
+            return self.reply(frame)
         if p=='/api/signals':
             result=rows('SELECT signals.*, (SELECT count(*) FROM checks WHERE checks.hz=signals.hz AND detected=1) AS confirmations FROM signals ORDER BY favorite DESC,last_seen DESC LIMIT 1000')
             for item in result:
                 item['category']=category(item['hz'],item['bandwidth'])
                 item['recognition']=recognition_for(item['hz'])
+                item['type']=signal_type(item['recognition'])
             return self.reply(result)
         if p=='/api/signal/details':
             try:
@@ -362,6 +383,9 @@ class Handler(BaseHTTPRequestHandler):
             report=rows('''SELECT o.hz,count(*) AS hits,max(o.snr) AS snr,max(o.peak) AS peak,max(o.bandwidth) AS bandwidth,min(o.seen) AS first_seen,max(o.seen) AS last_seen, (SELECT count(*) FROM checks k WHERE k.session_id=o.session_id AND k.hz=o.hz AND k.detected=1) AS confirmations FROM observations o WHERE o.session_id=? GROUP BY o.hz ORDER BY snr DESC''',(sid,))
             counts=rows('SELECT count(*) AS checks,coalesce(sum(detected),0) AS positive FROM checks WHERE session_id=?',(sid,))[0]
             return self.reply({'session':sessions[0],'signals':report,**counts})
+        if p=='/api/compare':
+            try: return self.reply(compare_sessions(int(q.get('a',['0'])[0]),int(q.get('b',['0'])[0])))
+            except (ValueError,KeyError,TypeError) as e: return self.reply({'error':str(e)},400)
         if p=='/api/history': return self.reply(rows('SELECT s.*, (SELECT count(DISTINCT signal_id) FROM observations WHERE session_id=s.id) AS discoveries FROM sessions s ORDER BY id DESC LIMIT 100'))
         if p=='/api/observations':
             try: sid=int(q.get('session',['0'])[0]); return self.reply(rows('SELECT hz,seen,peak,snr,bandwidth FROM observations WHERE session_id=? ORDER BY seen DESC LIMIT 2000',(sid,)))
@@ -389,7 +413,7 @@ class Handler(BaseHTTPRequestHandler):
                 with LOCK:
                     if state['mode']!='idle': raise ValueError('Stop scanning, listening or radar first')
                     if not Path('/etc/systemd/system/signalhunter-update.path').is_file(): raise ValueError('Update service is not installed; run setup-updater.sh')
-                    updater.queue(str(body['version']),'0.5.2')
+                    updater.queue(str(body['version']),'0.5.3')
                 return self.reply({'ok':True},202)
             if updater.pending(): return self.reply({'error':'Software update in progress'},409)
             if p=='/api/radar/start':

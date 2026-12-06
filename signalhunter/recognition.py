@@ -3,6 +3,15 @@ import numpy as np
 
 RATE = 1024000
 
+def signal_type(result):
+    if not result: return 'unanalysed'
+    label=result.get('label','')
+    if label=='Likely broadcast audio': return 'audio'
+    if label=='Burst signal / possible data': return 'data'
+    if label=='Likely carrier': return 'carrier'
+    if label=='Weak / not confirmed': return 'weak'
+    return 'unknown' 
+
 def classify(raw, hz, center, bandwidth, rate=RATE):
     # Drop the startup transient; use a fixed, bounded capture.
     a=np.frombuffer(raw,dtype=np.uint8)

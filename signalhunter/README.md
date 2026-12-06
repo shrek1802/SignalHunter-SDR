@@ -51,3 +51,7 @@ Every installation uses the same public GitHub release feed at https://github.co
 Open System management > Software updates, check for updates, read the release notes and explicitly choose to install. Stop scanning/listening/radar first. The updater downloads only stable releases with a matching ZIP and SHA256 asset, validates archive paths and version, saves a local backup, restarts the service and checks the reported version. On an installation error it attempts to restore the previous application and database. Checksums detect corruption; they do not independently authenticate a compromised GitHub account. Only install releases from the official repository. Never expose this HTTP management interface to the public internet. No automatic forced installs. The updater worker is kept stable separately from the application; releases that need new system packages or changes to the update service may require a manual upgrade.
 
 Release assets must be named `SignalHunter-SDR-vX.Y.Z.zip` and `SignalHunter-SDR-vX.Y.Z.zip.sha256`, with tag `vX.Y.Z`. The ZIP must contain the clean `signalhunter/` source directory and must never include runtime data or credentials.
+
+## V0.5.3
+
+Signal type filters and markers, periodic GitHub update indicator, and antenna comparison of finished scan sessions. Classification is heuristic, and comparison uses average relative SNR of shared detected frequencies, not calibrated gain. No additional dependencies.

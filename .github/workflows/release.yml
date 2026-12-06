@@ -1,10 +1,15 @@
 name: Build SignalHunter release
 on:
   push:
-    tags:
-      - 'v*'
+    branches: [main]
+    paths: [release-version.txt]
+    tags: ['v*']
+  workflow_dispatch:
 permissions:
   contents: write
+concurrency:
+  group: signalhunter-release
+  cancel-in-progress: false
 jobs:
   package:
     runs-on: ubuntu-latest
@@ -16,8 +21,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          version="${GITHUB_REF_NAME#v}"
-          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          tag="$(cat release-version.txt)"
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then [[ "$tag" == "$GITHUB_REF_NAME" ]]; fi
+          echo "RELEASE_TAG=$tag" >> "$GITHUB_ENV"
+          version="${tag#v}"
           grep -F "result['version']='$version'" signalhunter/server.py
           cd signalhunter
           python3 -m unittest discover -s tests -q
@@ -27,7 +35,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          name="SignalHunter-SDR-${GITHUB_REF_NAME}.zip"
+          name="SignalHunter-SDR-$RELEASE_TAG.zip"
           git archive --format=zip --output="$name" HEAD signalhunter
           sha256sum "$name" > "$name.sha256"
       - name: Publish public release
@@ -36,5 +44,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          name="SignalHunter-SDR-${GITHUB_REF_NAME}.zip"
-          gh release create "$GITHUB_REF_NAME" "$name" "$name.sha256" --verify-tag --title "SignalHunter SDR $GITHUB_REF_NAME" --generate-notes
+          name="SignalHunter-SDR-$RELEASE_TAG.zip"
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            echo "Release already exists; refusing to replace published assets."
+            exit 1
+          fi
+          gh release create "$RELEASE_TAG" "$name" "$name.sha256" --target "$GITHUB_SHA" --title "SignalHunter SDR $RELEASE_TAG" --notes-file release-notes.md
