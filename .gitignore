@@ -1,0 +1,16 @@
+__pycache__/
+*.py[cod]
+.venv/
+.env
+/data/
+/backups/
+/scans/
+/bin/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite*
+*.log
+config.json
+radar-location.json
+*.zip
