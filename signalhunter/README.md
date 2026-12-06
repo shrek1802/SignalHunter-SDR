@@ -55,3 +55,9 @@ Release assets must be named `SignalHunter-SDR-vX.Y.Z.zip` and `SignalHunter-SDR
 ## V0.5.3
 
 Signal type filters and markers, periodic GitHub update indicator, and antenna comparison of finished scan sessions. Classification is heuristic, and comparison uses average relative SNR of shared detected frequencies, not calibrated gain. No additional dependencies.
+
+## V0.5.4
+
+Manual signal analysis automatically tests 29.7, 14.4, 38.6 and 49.6 dB, selects the best unclipped capture, and saves the selected gain and trial measurements with the waveform result. Signal changes between captures and unobserved RF overload can affect estimates. Smart scans still use the configured gain.
+
+V0.5.4: Live detail spectrum and waterfall, simultaneous in-window audio on supported bands, automatic four-step manual gain optimisation. Live view releases the receiver on close or after 12 seconds without polling. Audio uses experimental browser PCM streaming; no recordings or raw I/Q are saved.

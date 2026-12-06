@@ -18,6 +18,7 @@ def classify(raw, hz, center, bandwidth, rate=RATE):
     a=a[:len(a)//2*2].reshape(-1,2).astype(np.float32)
     if len(a)<rate//4: raise ValueError('Insufficient I/Q samples')
     a=a[rate//20:]
+    clip_percent=float(np.mean((a<=1)|(a>=254))*100)
     z=(a[:,0]-127.5)+1j*(a[:,1]-127.5)
     z-=np.mean(z)
     z*=np.exp(-2j*np.pi*(hz-center)*np.arange(len(z))/rate)
@@ -53,4 +54,14 @@ def classify(raw, hz, center, bandwidth, rate=RATE):
         label='Angle modulation / audio or data'; reason='Frequency or phase varies with relatively steady amplitude; FM voice and digital modulation can look similar.'; mode='FM candidate'
     elif low<high*.65:
         label='Amplitude variation / audio or data'; reason='Amplitude varies; AM, ASK and interference remain possible.'; mode='AM / ASK candidate'
-    return {'label':label,'confidence':confidence,'reason':reason,'mode':mode,'relative_snr':round(float(ratio),1),'duty':round(duty*100,1),'deviation_khz':round(dev/1000,2),'channel_khz':round(half*2/1000,1),'envelope':[round(float(x/max(high,1e-9)),3) for chunk in np.array_split(envelope,100) for x in [np.mean(chunk)]], 'sample_seconds':round(len(a)/rate,2)}
+    return {'label':label,'confidence':confidence,'reason':reason,'mode':mode,'relative_snr':round(float(ratio),1),'duty':round(duty*100,1),'deviation_khz':round(dev/1000,2),'channel_khz':round(half*2/1000,1),'envelope':[round(float(x/max(high,1e-9)),3) for chunk in np.array_split(envelope,100) for x in [np.mean(chunk)]], 'sample_seconds':round(len(a)/rate,2),'clip_percent':round(clip_percent,3)}
+
+
+def select_gain(trials):
+    """Prefer unclipped captures, then relative channel SNR; keep ambiguity explicit."""
+    usable=[(g,r) for g,r in trials if r['clip_percent']<0.5]
+    gain,result=max(usable or trials,key=lambda x:(x[1]['relative_snr'],-x[0]))
+    result=dict(result,selected_gain=gain,gain_trials=[{'gain':g,'snr':r['relative_snr'],'clip_percent':r['clip_percent']} for g,r in trials])
+    if not usable:
+        result.update(label='Unknown / possible overload',confidence='Low',mode='—',reason='All tested captures show ADC clipping; classification is unreliable. Reduce input level or add filtering.')
+    return result

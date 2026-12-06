@@ -3,8 +3,9 @@
 import os, json, sqlite3, threading, time, subprocess, signal, csv, math, statistics, secrets, base64, hmac, shutil, re, tempfile
 from pathlib import Path
 from radar import Radar
+from live import Live
 import updater
-from recognition import classify, RATE, signal_type
+from recognition import classify, RATE, signal_type, select_gain
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 from datetime import datetime, timezone
@@ -39,6 +40,7 @@ with connect() as c:
         c.execute('ALTER TABLE signals ADD COLUMN ignored INTEGER NOT NULL DEFAULT 0')
 
 radar=Radar(DATA,DB,LOCK,state)
+live=Live(LOCK,state,DATA)
 
 # Split at FM band edges to preserve the existing FM channel grid.
 def band_plan(start,end):
@@ -77,7 +79,7 @@ def recognition_for(hz):
     saved=rows('SELECT seen,result FROM recognitions WHERE hz=?',(hz,))
     return dict(json.loads(saved[0]['result']),seen=saved[0]['seen']) if saved else None
 
-def capture_recognition(hz,bw,gain):
+def capture_recognition(hz,bw,gain,persist=True):
     global proc
     center=hz+250000 if hz<=1749750000 else hz-250000
     with tempfile.TemporaryFile() as iq, open(DATA/'receiver.log','a') as log:
@@ -90,19 +92,29 @@ def capture_recognition(hz,bw,gain):
             if rc: raise RuntimeError('I/Q capture failed; check receiver.log')
             iq.seek(0); raw=iq.read(RATE*2)
             result=classify(raw,hz,center,bw)
-            with connect() as c: c.execute('INSERT INTO recognitions(hz,seen,result) VALUES(?,?,?) ON CONFLICT(hz) DO UPDATE SET seen=excluded.seen,result=excluded.result',(hz,now(),json.dumps(result)))
+            if persist: save_recognition(hz,result)
             return result
         finally:
             if p.poll() is None: p.kill();p.wait()
             with LOCK: proc=None
+
+def save_recognition(hz,result):
+    with connect() as c: c.execute('INSERT INTO recognitions(hz,seen,result) VALUES(?,?,?) ON CONFLICT(hz) DO UPDATE SET seen=excluded.seen,result=excluded.result',(hz,now(),json.dumps(result)))
 
 def manual_recognition(hz,bw,gain):
     with LOCK:
         if updater.pending() or state['mode']!='idle': raise ValueError('Receiver busy; stop the scan, listening or radar first')
         STOP.clear(); state.update(mode='analysing',message=f'Analysing {hz/1e6:.3f} MHz',error=None)
     try:
-        result=capture_recognition(hz,bw,gain)
-        if result is None: raise ValueError('Analysis stopped')
+        trials=[]
+        # Known RTL-SDR gain steps; start at the previous normal gain.
+        for g in (29.7,14.4,38.6,49.6):
+            with LOCK: state.update(message=f'Analysing {hz/1e6:.3f} MHz: gain {g:.1f} dB ({len(trials)+1}/4)')
+            result=capture_recognition(hz,bw,g,persist=False)
+            if result is None or STOP.is_set(): raise ValueError('Analysis stopped')
+            trials.append((g,result))
+        result=select_gain(trials)
+        save_recognition(hz,result)
         return recognition_for(hz)
     finally:
         with LOCK: state.update(mode='idle',message='Receiver ready')
@@ -320,7 +332,7 @@ def get_status():
         result['total']=c.execute('SELECT count(*) FROM signals').fetchone()[0]
         result['hits']=c.execute('SELECT count(*) FROM observations').fetchone()[0]
         result['session_hits']=c.execute('SELECT count(DISTINCT signal_id) FROM observations WHERE session_id=?',(result['session'],)).fetchone()[0]
-    result['health']=health(); result['version']='0.5.3'; return result
+    result['health']=health(); result['version']='0.5.4'; return result
 
 def rows(q,args=()):
     with connect() as c: return [dict(x) for x in c.execute(q,args).fetchall()]
@@ -353,7 +365,7 @@ class Handler(BaseHTTPRequestHandler):
         u=urlparse(self.path); p=u.path; q=parse_qs(u.query)
         if p=='/api/update/status': return self.reply(updater.status())
         if p=='/api/update/check':
-            try: return self.reply(updater.release('0.5.3'))
+            try: return self.reply(updater.release('0.5.4'))
             except Exception as e: return self.reply({'error':'GitHub release check failed: '+str(e)},503)
         if p=='/api/radar': return self.reply(radar.status())
         if p=='/api/radar/history': return self.reply(radar.history())
@@ -390,6 +402,9 @@ class Handler(BaseHTTPRequestHandler):
         if p=='/api/observations':
             try: sid=int(q.get('session',['0'])[0]); return self.reply(rows('SELECT hz,seen,peak,snr,bandwidth FROM observations WHERE session_id=? ORDER BY seen DESC LIMIT 2000',(sid,)))
             except ValueError: return self.reply({'error':'Invalid session'},400)
+        if p=='/api/live':
+            try: return self.reply(live.poll(q.get('token',[''])[0],int(q.get('after',['0'])[0]),int(q.get('visual',['0'])[0])))
+            except ValueError as e: return self.reply({'error':str(e)},400)
         if p=='/api/audio': return self.audio(q)
         if p in ('/leaflet.js','/leaflet.css','/images/layers.png','/images/layers-2x.png','/images/marker-icon.png','/images/marker-icon-2x.png','/images/marker-shadow.png'):
             path=Path('/usr/share/javascript/leaflet')/p.lstrip('/')
@@ -413,7 +428,7 @@ class Handler(BaseHTTPRequestHandler):
                 with LOCK:
                     if state['mode']!='idle': raise ValueError('Stop scanning, listening or radar first')
                     if not Path('/etc/systemd/system/signalhunter-update.path').is_file(): raise ValueError('Update service is not installed; run setup-updater.sh')
-                    updater.queue(str(body['version']),'0.5.3')
+                    updater.queue(str(body['version']),'0.5.4')
                 return self.reply({'ok':True},202)
             if updater.pending(): return self.reply({'error':'Software update in progress'},409)
             if p=='/api/radar/start':
@@ -428,6 +443,18 @@ class Handler(BaseHTTPRequestHandler):
             elif p=='/api/audio/stop':
                 with LOCK:
                     if state['mode']=='listening': audio_stop.set(); safe_stop(audio_proc)
+            elif p=='/api/live/start':
+                hz=int(body['hz']); gain=float(body.get('gain',29.7))
+                if not 24_000_000<=hz<=1_750_000_000 or not 0<=gain<=49.6: raise ValueError('Invalid live settings')
+                with LOCK:
+                    if updater.pending(): raise ValueError('Software update in progress')
+                    return self.reply({'token':live.start(hz,gain)})
+            elif p=='/api/live/audio':
+                with LOCK:
+                    token=str(body['token']); live.check(token); mode=str(body.get('mode',''))
+                    if mode and (mode not in audio_modes(live.hz) or (mode!='wbfm' and body.get('permitted') is not True)): raise ValueError('Audio unavailable or permission not confirmed')
+                    return self.reply({'seq':live.set_mode(token,mode)})
+            elif p=='/api/live/stop': live.request_stop(str(body['token']))
             elif p=='/api/signal/analyse':
                 hz=int(body['hz']); bw=int(body.get('bandwidth',25000)); gain=float(body.get('gain',29.7))
                 if not 24_000_000<=hz<=1_750_000_000 or not 0<=gain<=49.6 or not 0<=bw<=2_000_000: raise ValueError('Invalid analysis settings')
