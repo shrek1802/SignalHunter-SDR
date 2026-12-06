@@ -23,6 +23,7 @@ def classify(raw, hz, center, bandwidth, rate=RATE):
     z-=np.mean(z)
     z*=np.exp(-2j*np.pi*(hz-center)*np.arange(len(z))/rate)
     half=float(np.clip((bandwidth or 25000)*0.8,15000,95000))
+    if 26.96e6<=hz<=28e6: half=4500
     if 88e6<=hz<=108e6: half=max(half,85000)
     f=np.fft.fftfreq(len(z),1/rate); spec=np.fft.fft(z); p=np.abs(spec)**2
     inside=np.abs(f)<=half; guard=(np.abs(f)>half+15000)&(np.abs(f)<half+75000)
@@ -60,8 +61,8 @@ def classify(raw, hz, center, bandwidth, rate=RATE):
 def select_gain(trials):
     """Prefer unclipped captures, then relative channel SNR; keep ambiguity explicit."""
     usable=[(g,r) for g,r in trials if r['clip_percent']<0.5]
-    gain,result=max(usable or trials,key=lambda x:(x[1]['relative_snr'],-x[0]))
-    result=dict(result,selected_gain=gain,gain_trials=[{'gain':g,'snr':r['relative_snr'],'clip_percent':r['clip_percent']} for g,r in trials])
+    gain,result=(max(usable,key=lambda x:(x[1]['relative_snr'],-x[0])) if usable else min(trials,key=lambda x:(x[1]['clip_percent'],-x[1]['relative_snr'],x[0])))
+    result=dict(result,overloaded=not bool(usable),selected_gain=gain,gain_trials=[{'gain':g,'snr':r['relative_snr'],'clip_percent':r['clip_percent']} for g,r in trials])
     if not usable:
         result.update(label='Unknown / possible overload',confidence='Low',mode='—',reason='All tested captures show ADC clipping; classification is unreliable. Reduce input level or add filtering.')
     return result

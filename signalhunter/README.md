@@ -61,3 +61,7 @@ Signal type filters and markers, periodic GitHub update indicator, and antenna c
 Manual signal analysis automatically tests 29.7, 14.4, 38.6 and 49.6 dB, selects the best unclipped capture, and saves the selected gain and trial measurements with the waveform result. Signal changes between captures and unobserved RF overload can affect estimates. Smart scans still use the configured gain.
 
 V0.5.4: Live detail spectrum and waterfall, simultaneous in-window audio on supported bands, automatic four-step manual gain optimisation. Live view releases the receiver on close or after 12 seconds without polling. Audio uses experimental browser PCM streaming; no recordings or raw I/Q are saved.
+
+## V0.5.5
+
+CB UK/CEPT 80 channel presets and manual channel picker. Use narrow FM for UK channels; CEPT also supports AM/SSB. Reception is receive-only and subject to permission. The 1 kHz sweep assigns candidate peaks near known channel centres, not confirmed conversations. Manual gain analysis tests six gains starting at 0.9 dB (0 is automatic in rtl_sdr), with a lower-range external LNA option saved per browser. If all captures clip, the least clipped is selected and labelled unreliable. Live clipping is displayed and gain can be selected before starting the live receiver. Real RF and browser validation is required.

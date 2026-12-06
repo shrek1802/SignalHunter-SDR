@@ -84,7 +84,7 @@ class Live:
                     a=np.frombuffer(bytes(raw),dtype=np.uint8).reshape(-1,2).astype(np.float32); raw.clear(); iq=((a[:,0]-127.5)+1j*(a[:,1]-127.5))/128
                     count+=1; mode=self.mode
                     if count%4==0:
-                        frame=spectrum(iq,self.hz,center); visual_seq+=1; frame['seq']=visual_seq
+                        frame=spectrum(iq,self.hz,center); visual_seq+=1; frame['seq']=visual_seq; frame['clip_percent']=round(float(np.mean((a<=1)|(a>=254))*100),3)
                         with self.lock:self.frame=frame; self.frames.append(frame)
                     if mode!=lastmode: demod=Demod(mode) if mode else None; lastmode=mode
                     if demod:

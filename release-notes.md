@@ -1,9 +1,9 @@
-## V0.5.4 — Adaptive gain and live signal inspection
+## V0.5.5 — CB and overload improvements
 
-- Analyse live signal automatically tests four RF gains, rejects clipped captures where possible and saves the best gain and trial results.
-- Live signal details now include a narrowband spectrum and waterfall from a single SDR capture.
-- Listen in the same window on supported public and authorised hobby-radio bands, using the selected gain and demodulation mode.
-- Closing the dialog or losing its polling connection releases the receiver.
-- No new system dependencies. The approved dashboard and aircraft radar are unchanged.
+- UK and CEPT CB 80-channel scan preset, 1 kHz target resolution, exact channel frequencies and channel labels in details.
+- CB FM and CEPT AM/USB/LSB listening for authorised reception; experimental hardware validation still needed.
+- Six-step manual gain analysis starting at 0.9 dB, external LNA profile (remembered in browser), least-clipped fallback and live clipping indication.
+- Gain selection before starting live view; stop to change gain.
+- Wider two-column signal detail dialog on desktop. Dashboard and radar unchanged.
 
-Classification and gain selection are heuristic; real receiver performance and browser audio quality still need hardware validation.
+No new system dependencies. A suitable 27 MHz antenna is recommended. No transmit capability. RDS and automatic adaptive gain during unattended scans are not included.
