@@ -3,6 +3,9 @@
 import os, json, sqlite3, threading, time, subprocess, signal, csv, math, statistics, secrets, base64, hmac, shutil, re, tempfile
 from pathlib import Path
 from radar import Radar
+from marine import Marine
+from aircraft import AircraftDatabase
+from receiver import launch
 from autonomous import Scheduler, usb_inventory, adaptive_threshold
 from live import Live
 import updater
@@ -74,6 +77,9 @@ with connect() as c:
 
 radar=Radar(DATA,DB,LOCK,state)
 live=Live(LOCK,state,DATA)
+marine=Marine(DATA,DB,LOCK,state,lambda:radar.location)
+aircraft_db=AircraftDatabase(DATA,DB)
+radar.database=aircraft_db
 
 # Split at FM band edges to preserve the existing FM channel grid.
 def band_plan(start,end):
@@ -352,7 +358,7 @@ def mystery_capture(hz,bw,gain,seconds):
     with open(DATA/'receiver.log','a') as log:
         with LOCK:
             if STOP.is_set():return None
-            p=subprocess.Popen(['rtl_sdr','-f',str(center),'-s',str(RATE),'-g',str(gain),'-'],stdout=subprocess.PIPE,stderr=log,bufsize=0);proc=p
+            p=launch(['rtl_sdr','-f',str(center),'-s',str(RATE),'-g',str(gain),'-'],DATA,stdout=subprocess.PIPE,stderr=log,bufsize=0);proc=p
         try:
             result=read_samples(p,hz,center,analysis_bandwidth(hz,bw),seconds,STOP)
             if result is None:return None
@@ -428,7 +434,7 @@ def capture_recognition(hz,bw,gain,persist=True,offset=None):
     with tempfile.TemporaryFile() as iq, open(DATA/'receiver.log','a') as log:
         with LOCK:
             if STOP.is_set(): return None
-            p=subprocess.Popen(['rtl_sdr','-f',str(center),'-s',str(RATE),'-g',str(gain),'-n',str(RATE),'-'],stdout=iq,stderr=log); proc=p
+            p=launch(['rtl_sdr','-f',str(center),'-s',str(RATE),'-g',str(gain),'-n',str(RATE),'-'],DATA,stdout=iq,stderr=log); proc=p
         try:
             rc=p.wait(timeout=12)
             if STOP.is_set(): return None
@@ -558,7 +564,7 @@ def capture_rds(hz,gain,seconds=10):
         try:
             with LOCK:
                 if STOP.is_set(): return None
-                a=subprocess.Popen(['rtl_fm','-M','fm','-s','171k','-f',str(hz),'-g',str(gain),'-'],stdout=subprocess.PIPE,stderr=log)
+                a=launch(['rtl_fm','-M','fm','-s','171k','-f',str(hz),'-g',str(gain),'-'],DATA,stdout=subprocess.PIPE,stderr=log)
                 proc=a
             b=subprocess.Popen(['redsea','-i','mpx','-r','171k'],stdin=a.stdout,stdout=output,stderr=log);a.stdout.close()
             until=time.monotonic()+seconds
@@ -703,12 +709,12 @@ def commit_sweep(rows,sid,params):
 
 def scan_worker(sid,params):
     global proc
-    status='complete'; error=None; rows=[]; key=None; log=None
+    status='complete'; error=None; rows=[]; key=None; log=None; p=None
     try:
         cmd=['rtl_power','-f',f"{round(params['start']*1e6)}:{round(params['end']*1e6)}:{params['bin']*1000}",'-g',str(params['gain']),'-i',str(params['interval'])+'s','-c','20%']
         if params['duration']: cmd+=['-e',str(params['duration']*60)+'s']
         cmd+=['-']
-        log=open(DATA/'receiver.log','a'); p=subprocess.Popen(cmd,stdout=subprocess.PIPE,stderr=log,text=True,bufsize=1)
+        log=open(DATA/'receiver.log','a'); p=launch(cmd,DATA,stdout=subprocess.PIPE,stderr=log,text=True,bufsize=1)
         with LOCK:
             proc=p
             if STOP.is_set(): safe_stop(p)
@@ -727,6 +733,11 @@ def scan_worker(sid,params):
         elif state['sweep']==0: status='error'; error='No complete sweep received; check receiver.log'
     except Exception as e: status='error'; error=str(e)
     finally:
+        if p:
+            if p.poll() is None:p.terminate()
+            try:p.wait(timeout=5)
+            except subprocess.TimeoutExpired:p.kill();p.wait()
+            if p.stdout:p.stdout.close()
         if log: log.close()
         with connect() as c: c.execute('UPDATE sessions SET ended=?,status=? WHERE id=?',(now(),status,sid))
         with LOCK:
@@ -741,7 +752,7 @@ def capture_band(params,deadline):
     with tempfile.TemporaryFile(mode='w+t') as output, open(DATA/'receiver.log','a') as log:
         with LOCK:
             if STOP.is_set(): return []
-            p=subprocess.Popen(cmd,stdout=output,stderr=log,text=True); proc=p
+            p=launch(cmd,DATA,stdout=output,stderr=log,text=True); proc=p
         try:
             limit=time.monotonic()+max(20,seconds*3+10)
             while p.poll() is None:
@@ -939,6 +950,7 @@ def recovery_status():
 def receiver_context():
     if state['mode']=='scanning' and state['params'].get('duration')==0:
         return {'mode':'scanning','params':dict(state['params']),'session':state['session']}
+    if state['mode']=='marine':return {'mode':'marine','gain':state.get('marine_gain','auto'),'ppm':state.get('marine_ppm',0)}
     if state['mode']=='radar':return {'mode':'radar','gain':state.get('radar_gain','auto'),'started':state.get('started')}
     return None
 
@@ -946,6 +958,7 @@ def stop_current():
     mode=state['mode']
     if mode in ('scanning','analysing'):STOP.set();safe_stop(proc)
     elif mode=='radar':radar.request_stop()
+    elif mode=='marine':marine.request_stop()
     elif mode=='live-detail':live.stop.set()
     elif mode=='listening':audio_stop.set();safe_stop(audio_proc)
 
@@ -953,6 +966,7 @@ def restart_context(ctx):
     if not ctx:return
     if ctx['mode']=='scanning':start_scan(ctx['params'])
     elif ctx['mode']=='radar':radar.start({'gain':ctx['gain']})
+    elif ctx['mode']=='marine':marine.start({'gain':ctx['gain'],'ppm':ctx.get('ppm',0)})
 
 def usb_recovery_worker():
     last=None;last_present=None;generation=-1
@@ -1006,7 +1020,11 @@ def power_worker(action,resume,ctx):
             if not usb_present():raise RuntimeError('RTL-SDR not found on USB; check extension cable')
             # Bounded raw sample read to /dev/null, no audio/content retained.
             with open(DATA/'receiver.log','a') as log:
-                subprocess.run(['rtl_sdr','-f','100000000','-g','0.9','-s',str(RATE),'-n','32768','/dev/null'],stdout=log,stderr=log,timeout=8,check=True)
+                p=launch(['rtl_sdr','-f','100000000','-g','0.9','-s',str(RATE),'-n','32768','/dev/null'],DATA,stdout=log,stderr=log)
+                try:
+                    if p.wait(timeout=8):raise RuntimeError('SDR sample test failed')
+                finally:
+                    if p.poll() is None:p.kill();p.wait()
             with LOCK:
                 POWER.clear()
                 if resume:restart_context(ctx)
@@ -1109,7 +1127,7 @@ def get_status():
         result['total']=c.execute('SELECT count(*) FROM signals').fetchone()[0]
         result['hits']=c.execute('SELECT count(*) FROM observations').fetchone()[0]
         result['session_hits']=c.execute('SELECT count(DISTINCT signal_id) FROM observations WHERE session_id=?',(result['session'],)).fetchone()[0]
-    result['analysis_queue']=queue_counts(); result['health']=health(); result['version']='0.6.5'; result['instance']=INSTANCE; return result
+    result['analysis_queue']=queue_counts(); result['health']=health(); result['version']='0.7.0'; result['instance']=INSTANCE; return result
 
 def rows(q,args=()):
     with connect() as c: return [dict(x) for x in c.execute(q,args).fetchall()]
@@ -1142,8 +1160,20 @@ class Handler(BaseHTTPRequestHandler):
         u=urlparse(self.path); p=u.path; q=parse_qs(u.query)
         if p=='/api/update/status': return self.reply(updater.status())
         if p=='/api/update/check':
-            try: return self.reply(updater.release('0.6.5'))
+            try: return self.reply(updater.release('0.7.0'))
             except Exception as e: return self.reply({'error':'GitHub release check failed: '+str(e)},503)
+        if p=='/api/marine':return self.reply(marine.status())
+        if p=='/api/marine/history':return self.reply(marine.history())
+        if p=='/api/aircraft':
+            try:return self.reply(aircraft_db.listing(q.get('q',[''])[0],int(q.get('offset',['0'])[0])))
+            except ValueError as e:return self.reply({'error':str(e)},400)
+        if p=='/api/aircraft/photo':
+            name=q.get('name',[''])[0]
+            if not re.fullmatch(r'[0-9a-f]{64}\.jpg',name):return self.reply({'error':'Invalid photo'},400)
+            path=aircraft_db.photos/name
+            try:data=path.read_bytes()
+            except FileNotFoundError:return self.reply({'error':'Cached photo unavailable; refresh lookup'},404)
+            self.send_response(200);self.send_header('Content-Type','image/jpeg');self.send_header('Content-Length',str(len(data)));self.send_header('Cache-Control','private, max-age=86400');self.end_headers();self.wfile.write(data);return
         if p=='/api/radar': return self.reply(radar.status())
         if p=='/api/power': return self.reply(power_status())
         if p=='/api/antenna-tests': return self.reply(antenna_test_list())
@@ -1227,8 +1257,8 @@ class Handler(BaseHTTPRequestHandler):
             path=Path('/usr/share/javascript/leaflet')/p.lstrip('/')
             if not path.is_file(): return self.reply({'error':'Map library missing'},404)
             data=path.read_bytes(); self.send_response(200); self.send_header('Content-Type', 'image/png' if p.endswith('.png') else 'text/css' if p.endswith('.css') else 'application/javascript'); self.send_header('Content-Length',str(len(data))); self.end_headers(); self.wfile.write(data); return
-        if p=='/radar.js':
-            data=(ROOT/'web'/'radar.js').read_bytes(); self.send_response(200); self.send_header('Content-Type','application/javascript'); self.send_header('Content-Length',str(len(data))); self.send_header('Cache-Control','no-cache'); self.end_headers(); self.wfile.write(data); return
+        if p in ('/radar.js','/marine.js','/aircraft.js'):
+            data=(ROOT/'web'/p.lstrip('/')).read_bytes(); self.send_response(200); self.send_header('Content-Type','application/javascript'); self.send_header('Content-Length',str(len(data))); self.send_header('Cache-Control','no-cache'); self.end_headers(); self.wfile.write(data); return
         if p in ('/','/app.js','/style.css'):
             name={'/':'index.html','/app.js':'app.js','/style.css':'style.css'}[p]; data=(ROOT/'web'/name).read_bytes()
             self.send_response(200); self.send_header('Content-Type',{'/':'text/html; charset=utf-8','/app.js':'application/javascript','/style.css':'text/css'}[p]); self.send_header('Content-Length',str(len(data))); self.send_header('Cache-Control','no-cache'); self.end_headers(); self.wfile.write(data); return
@@ -1247,12 +1277,19 @@ class Handler(BaseHTTPRequestHandler):
                     if scheduler.enabled: raise ValueError('Disable autonomous operation before updating')
                     if state['mode']!='idle': raise ValueError('Stop scanning, listening or radar first')
                     if not Path('/etc/systemd/system/signalhunter-update.path').is_file(): raise ValueError('Update service is not installed; run setup-updater.sh')
-                    updater.queue(str(body['version']),'0.6.5')
+                    updater.queue(str(body['version']),'0.7.0')
                 return self.reply({'ok':True},202)
             if p=='/api/power/action':
                 if self.headers.get('Sec-Fetch-Site')=='cross-site':return self.reply({'error':'Cross-site request refused'},403)
                 return self.reply(request_power(body),202)
             if operation_pending(): return self.reply({'error':'System action or software update in progress'},409)
+            if p=='/api/receiver/stop':
+                with LOCK:
+                    if scheduler.enabled:scheduler.disable()
+                    clear_recovery()
+                    if state['mode']=='scanning':stop_scan()
+                    else:stop_current()
+                return self.reply({'ok':True})
             if p=='/api/usb-recovery':return self.reply(recovery_config(body.get('enabled') is True))
             if p=='/api/antenna-test':
                 try:return self.reply(run_antenna_test(body))
@@ -1264,8 +1301,8 @@ class Handler(BaseHTTPRequestHandler):
             if p=='/api/radar-test':return self.reply(record_radar_test(body))
             if p=='/api/autonomous/config': return self.reply(scheduler.configure(body))
             if p=='/api/autonomous/stop': return self.reply(scheduler.disable())
-            if p in ('/api/scan/stop','/api/radar/stop') and scheduler.enabled: scheduler.disable()
-            if p in ('/api/radar/start','/api/scan/start','/api/live/start','/api/signal/analyse','/api/signal/rds','/api/signal/probe') and scheduler.enabled: raise ValueError('Disable autonomous operation first')
+            if p in ('/api/scan/stop','/api/radar/stop','/api/marine/stop') and scheduler.enabled: scheduler.disable()
+            if p in ('/api/marine/start','/api/radar/start','/api/scan/start','/api/live/start','/api/signal/analyse','/api/signal/rds','/api/signal/probe') and scheduler.enabled: raise ValueError('Disable autonomous operation first')
             if p=='/api/scan/resume': resume_last_scan();return self.reply({'ok':True})
             if p=='/api/notebook': save_notebook(body);return self.reply({'ok':True})
             if p=='/api/receiver/profile':
@@ -1292,6 +1329,16 @@ class Handler(BaseHTTPRequestHandler):
             if p=='/api/signal/probe':
                 try: return self.reply(offset_probe(int(body['hz']),int(body.get('bandwidth',25000)),float(body['gain'])))
                 except (OSError,RuntimeError,subprocess.TimeoutExpired) as e: return self.reply({'error':str(e)},503)
+            if p=='/api/aircraft/refresh':
+                aircraft_db.refresh(str(body['hex']).lower());return self.reply({'ok':True},202)
+            if p=='/api/marine/start':
+                with LOCK:
+                    if scheduler.enabled or operation_pending():raise ValueError('Disable autonomous operation or finish system action first')
+                    clear_recovery();marine.start(body)
+                return self.reply({'ok':True})
+            if p=='/api/marine/stop':
+                with LOCK:clear_recovery();marine.request_stop()
+                return self.reply({'ok':True})
             if p=='/api/radar/start':
                 with LOCK:
                     if scheduler.enabled or operation_pending(): raise ValueError('Disable autonomous operation or finish update first')
@@ -1357,7 +1404,7 @@ class Handler(BaseHTTPRequestHandler):
             audio_stop.clear(); state.update(mode='listening',message=f'Listening to {f:.3f} MHz',error=None)
         a=b=None
         try:
-            a=subprocess.Popen(['rtl_fm','-f',str(round(f*1e6)),'-M',mode,'-g',str(gain),'-s',sample_rate,'-r',out_rate,'-'],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
+            a=launch(['rtl_fm','-f',str(round(f*1e6)),'-M',mode,'-g',str(gain),'-s',sample_rate,'-r',out_rate,'-'],DATA,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
             with LOCK:
                 audio_proc=a
                 if audio_stop.is_set(): safe_stop(a)
@@ -1392,6 +1439,7 @@ if __name__=='__main__':
             p=json.loads(previous['params'])
             if not scheduler.enabled and p.get('resume') and p.get('smart') and p.get('duration')==0 and not operation_pending(): start_scan(p)
         except (ValueError,OSError,TypeError): pass
+    threading.Thread(target=aircraft_db.run,daemon=True).start()
     threading.Thread(target=daily_backup_worker,daemon=True).start()
     threading.Thread(target=scheduler.run,daemon=True).start()
     threading.Thread(target=health_worker,daemon=True).start()

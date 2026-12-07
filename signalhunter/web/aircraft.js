@@ -1,0 +1,20 @@
+let aircraftDatabase=null,aircraftOffset=0,aircraftSelected=null,aircraftRequest=0;
+function photoCard(photo,info={}){
+ const root=flightNode('div');
+ if(!photo){root.append(flightNode('p','No credited aircraft photograph available. Automatic retry remains scheduled.','muted'));return root}
+ const exact=photo.match==='exact';root.append(flightNode('p',exact?'Exact aircraft photo · provider identifier match':'Aircraft-type photo · this is not the detected airframe','pill'));
+ const a=flightNode('a');a.href=photo.link;a.target='_blank';a.rel='noopener noreferrer';a.className='flight-photo';const img=flightNode('img');img.src=photo.url;img.alt=exact?'Aircraft '+(info.registration||'photograph'):'Example of aircraft type '+(info.type||'');img.referrerPolicy='no-referrer';img.onerror=()=>{img.hidden=true;root.append(flightNode('p','Photo unavailable. Use Refresh lookup to retry.','muted'))};a.append(img);root.append(a);
+ const credit=flightNode('p','© '+photo.credit+' · '+photo.provider,'flight-photo-credit');root.append(credit,flightNode('p',photo.license||'Licence not supplied','muted'));
+ if(photo.attribution)root.append(flightNode('p',photo.attribution,'muted'));
+ if(photo.license_url)root.append(sourceAnchor(photo.license_url,'Licence terms'));
+ root.append(flightNode('p',photo.cached?'Stored locally with attribution · unmodified thumbnail':'Linked provider thumbnail · not cached locally','muted'));return root;
+}
+async function refreshAircraft(hex){await api('aircraft/refresh',{hex});flightCache.clear();flightRetry.clear();flightDetailKey='';notice('Aircraft lookup queued. Failed lookups retry automatically.');if(current==='aircraft-db')loadAircraftDatabase()}
+function renderAircraftRecord(row){
+ const root=$('aircraft-db-detail'),m=row.metadata||{},a=m.aircraft||{};root.replaceChildren(flightNode('h2',a.registration||row.hex.toUpperCase()),photoCard(m.photo,a));
+ const g=flightNode('div',null,'radar-detail-grid');for(const [k,v] of [['ICAO address',row.hex.toUpperCase()],['Aircraft type',a.type||'Unknown'],['Type code',a.icao_type||'—'],['Manufacturer',a.manufacturer||'—'],['Owner',a.registered_owner||'—'],['First received',date(row.first_seen)],['Last received',date(row.last_seen)],['Reference updated',date(row.updated)]])flightMetric(g,k,v);root.append(g,flightNode('p','Lookup: '+row.status+' · '+(row.error||'Reference data: adsbdb')+' · next check '+date(new Date(row.next_try*1000).toISOString()),'muted'));const b=flightNode('button','Refresh lookup');b.onclick=()=>refreshAircraft(row.hex).catch(e=>notice(e.message,true));root.append(b);
+}
+async function loadAircraftDatabase(){
+ const seq=++aircraftRequest;try{const r=await api('aircraft?q='+encodeURIComponent($('aircraft-db-search').value)+'&offset='+aircraftOffset);if(seq!==aircraftRequest)return;aircraftDatabase=r;const t=$('aircraft-db-rows');t.replaceChildren();for(const row of r.items){const a=row.metadata.aircraft||{},tr=t.insertRow();cell(tr,row.hex.toUpperCase());cell(tr,row.flight||'—');cell(tr,a.registration||'Pending');cell(tr,a.type||'Unknown');cell(tr,row.status);cell(tr,date(row.last_seen));btn(cell(tr,''),'Inspect',()=>{aircraftSelected=row.hex;renderAircraftRecord(row)})}if(!r.items.length)empty(t,7,'No matching locally received aircraft yet.');text('aircraft-db-count',r.total+' aircraft · '+(r.items.length?`${r.offset+1}–${r.offset+r.items.length}`:'0'));$('aircraft-db-prev').disabled=!r.offset;$('aircraft-db-next').disabled=r.offset+r.items.length>=r.total;const selected=r.items.find(x=>x.hex===aircraftSelected);if(selected)renderAircraftRecord(selected)}catch(e){text('aircraft-db-count',e.message)}
+}
+$('aircraft-db-reload').onclick=loadAircraftDatabase;$('aircraft-db-prev').onclick=()=>{aircraftOffset=Math.max(0,aircraftOffset-100);loadAircraftDatabase()};$('aircraft-db-next').onclick=()=>{aircraftOffset+=100;loadAircraftDatabase()};let aircraftSearchTimer;$('aircraft-db-search').oninput=()=>{aircraftOffset=0;clearTimeout(aircraftSearchTimer);aircraftSearchTimer=setTimeout(loadAircraftDatabase,250)};setInterval(()=>{if(current==='aircraft-db')loadAircraftDatabase()},5000);

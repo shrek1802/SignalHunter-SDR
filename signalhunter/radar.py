@@ -1,6 +1,7 @@
 """Local ADS-B decoder manager. No external aircraft feeds."""
 import json, math, os, re, sqlite3, subprocess, tempfile, threading, time
 from pathlib import Path
+from receiver import launch
 from urllib.request import urlopen, Request
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
@@ -60,7 +61,7 @@ def safe_https(v,hosts):
 
 def external_json(url):
     try:
-        req=Request(url,headers={'Accept':'application/json','User-Agent':'SignalHunter-SDR/0.5.7 (https://github.com/shrek1802/SignalHunter-SDR)'})
+        req=Request(url,headers={'Accept':'application/json','User-Agent':'SignalHunter-SDR/0.7.0 (https://github.com/shrek1802/SignalHunter-SDR)'})
         with urlopen(req,timeout=4) as r: return obj(json.loads(r.read(262144)))
     except (OSError,ValueError,TypeError): return {}
 
@@ -83,15 +84,22 @@ def aircraft_metadata(hexcode,callsign,fetch=None):
     photos=obj(fetch('https://api.planespotters.net/pub/photos/hex/'+hexcode)).get('photos')
     if isinstance(photos,list):
         for p in photos[:10]:
-            p=obj(p);thumb=safe_https(obj(p.get('thumbnail')).get('src'),('plnspttrs.net','planespotters.net'))
+            p=obj(p);thumb=safe_https(obj(p.get('thumbnail_large') or p.get('thumbnail')).get('src'),('plnspttrs.net','planespotters.net'))
             link=safe_https(p.get('link'),('planespotters.net',));credit=short(p.get('photographer'))
             if thumb and link and credit:
-                result['photo']={'url':thumb,'link':link,'credit':credit};break
+                result['photo']={'url':thumb,'link':link,'credit':credit,'provider':'Planespotters.net','match':'exact','license':'Copyright photographer · linked thumbnail only','license_url':'','cache_allowed':False};break
+    if result['photo'] is None and result['aircraft'] and re.fullmatch(r'[A-Z0-9-]{3,16}',result['aircraft']['registration']):
+        photos=obj(fetch('https://api.planespotters.net/pub/photos/reg/'+result['aircraft']['registration'])).get('photos')
+        for p in photos[:10] if isinstance(photos,list) else []:
+            p=obj(p);thumb=safe_https(obj(p.get('thumbnail_large') or p.get('thumbnail')).get('src'),('plnspttrs.net','planespotters.net'))
+            link=safe_https(p.get('link'),('planespotters.net',));credit=short(p.get('photographer'))
+            if thumb and link and credit:
+                result['photo']={'url':thumb,'link':link,'credit':credit,'provider':'Planespotters.net','match':'exact','license':'Copyright photographer · linked thumbnail only','license_url':'','cache_allowed':False};break
     return result
 
 class Radar:
     def __init__(self,data,db,lock,state):
-        self.data=data; self.db=db; self.lock=lock; self.state=state
+        self.database=None; self.data=data; self.db=db; self.lock=lock; self.state=state
         self.binary=Path(os.environ.get('SIGNALHUNTER_READSB',str(data.parent/'bin'/'readsb')))
         self.config=data/'radar-location.json'; self.location=None
         try: self.location=json.loads(self.config.read_text())
@@ -105,7 +113,7 @@ class Radar:
         if not re.fullmatch(r'[A-Z]{1,2}[0-9][0-9A-Z]?[0-9][A-Z]{2}|GIR0AA',code):
             raise ValueError('Enter a full UK postcode, e.g. SW1A 1AA')
         with self.lock:
-            if self.state['mode']=='radar': raise ValueError('Stop aircraft radar before changing location')
+            if self.state['mode'] in ('radar','marine'): raise ValueError('Stop aircraft radar and marine radar before changing location')
         try:
             req=Request('https://api.postcodes.io/postcodes/'+code,headers={'Accept':'application/json','User-Agent':'SignalHunterSDR/0.4.1'})
             with urlopen(req,timeout=8) as response: result=json.loads(response.read(65536))['result']
@@ -124,7 +132,7 @@ class Radar:
             loc={'lat':lat,'lon':lon}
             if postcode: loc['postcode']=postcode
         with self.lock:
-            if self.state['mode']=='radar': raise ValueError('Stop aircraft radar before changing location')
+            if self.state['mode'] in ('radar','marine'): raise ValueError('Stop aircraft radar and marine radar before changing location')
             self.config.write_text(json.dumps(loc)); self.location=loc
             return loc
     def start(self,body):
@@ -166,6 +174,7 @@ class Radar:
                     if number(a.get('lat')) and number(a.get('lon')) and number(a.get('seen_pos')) and a['seen_pos']<=15:
                         c.execute('INSERT OR IGNORE INTO aircraft_points VALUES(?,?,?,?,?,?,?,?)',(a['hex'],self.track_session,int(t-a['seen_pos']),a['lat'],a['lon'],a['alt_baro'] if number(a['alt_baro']) else None,a['gs'] if number(a['gs']) else None,a['distance']))
             self.last_store=t; self.saved.update(a['hex'] for a in aircraft)
+        if self.database:self.database.observe(aircraft)
         with self.lock: self.frame={'aircraft':aircraft,'messages':messages,'rate':rate,'range':self.max_range,'unique':len(self.unique),'updated':stamp()}
     def worker(self,gain,loc):
         error=None; p=None
@@ -173,7 +182,7 @@ class Radar:
             with tempfile.TemporaryDirectory(prefix='signalhunter-radar-') as tmp, (self.data/'radar.log').open('w') as log:
                 args=[str(self.binary),'--device-type','rtlsdr','--device','0','--gain',gain,'--quiet','--write-json',tmp,'--write-json-every','1']
                 if loc: args+=['--lat',str(loc['lat']),'--lon',str(loc['lon'])]
-                p=subprocess.Popen(args,stdout=log,stderr=subprocess.STDOUT); self.process=p; begin=time.monotonic(); last=None; stats_last=None
+                p=launch(args,self.data,stdout=log,stderr=subprocess.STDOUT); self.process=p; begin=time.monotonic(); last=None; stats_last=None
                 while not self.stop.wait(1):
                     if p.poll() is not None: raise RuntimeError(f'Decoder exited ({p.returncode}); check radar.log')
                     try:
@@ -215,6 +224,7 @@ class Radar:
             a=next((a for a in self.frame['aircraft'] if a['hex']==hexcode),None)
             if a is None: raise ValueError('Aircraft is no longer in local reception')
             callsign=a['flight'].upper()
+        if self.database:return self.database.lookup(hexcode,callsign)
         if not self.lookup_lock.acquire(blocking=False): raise ValueError('Another aircraft lookup is running; try again')
         try: return aircraft_metadata(hexcode,callsign)
         finally: self.lookup_lock.release()

@@ -14,3 +14,5 @@ __pycache__/
 config.json
 radar-location.json
 *.zip
+
+node_modules/

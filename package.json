@@ -1,0 +1,11 @@
+{
+  "name": "signalhunter-ui-tests",
+  "private": true,
+  "scripts": {
+    "test": "node signalhunter/tests/test_ui.cjs"
+  },
+  "devDependencies": {
+    "jsdom": "26.1.0",
+    "leaflet": "^1.9.4"
+  }
+}

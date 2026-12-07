@@ -4,7 +4,7 @@ import base64, hashlib, io, json, os, re, shutil, sqlite3, stat, sys, time, urll
 from pathlib import Path
 REPO='shrek1802/SignalHunter-SDR'
 API='https://api.github.com/repos/'+REPO+'/releases/latest'
-VERSION='0.5.2'
+VERSION='0.7.0'
 BASE=Path.home()/'signalhunter'
 DATA=Path(os.environ.get('SIGNALHUNTER_DATA',str(BASE/'data')))
 BASE=DATA.parent
@@ -55,6 +55,7 @@ def queue(target,current):
 
 def unpack(data,target,folder):
     required={'server.py','radar.py','recognition.py','updater.py','web/index.html','web/app.js','web/radar.js','web/style.css'}; seen=set(); total=0
+    if version(target)>=version('0.7.0'):required.update({'receiver.py','marine.py','aircraft.py','web/marine.js','web/aircraft.js'})
     with zipfile.ZipFile(io.BytesIO(data)) as z:
         for i in z.infolist():
             if i.is_dir(): continue

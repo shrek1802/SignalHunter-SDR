@@ -23,7 +23,7 @@ class UpdateTests(unittest.TestCase):
   self.assertGreater(u.version('v0.10.0'),u.version('0.9.9'))
   n='SignalHunter-SDR-v0.5.3.zip'; pre='https://github.com/'+u.REPO+'/releases/download/v0.5.3/'
   j={'tag_name':'v0.5.3','assets':[{'name':x,'browser_download_url':pre+x} for x in [n,n+'.sha256']]}
-  with patch.object(u,'request_url',return_value=json.dumps(j).encode()):self.assertTrue(u.release()['available'])
+  with patch.object(u,'request_url',return_value=json.dumps(j).encode()):self.assertTrue(u.release('0.5.2')['available'])
  def test_unsafe_zip(self):
   with self.assertRaises(ValueError):u.unpack(self.package('signalhunter/../oops'),'0.5.3',self.work)
  def test_checksum_fail(self):
@@ -43,3 +43,14 @@ class UpdateTests(unittest.TestCase):
   with patch.object(u.urllib.request,'urlopen',return_value=io.BytesIO(b'{"version":"0.5.3"}')):u.verify()
   self.assertEqual(u.installed(),'0.5.3');self.assertFalse(u.pending());self.assertEqual(u.status()['phase'],'complete')
 if __name__=='__main__':unittest.main()
+
+class Upgrade070Tests(unittest.TestCase):
+ def test_incomplete_new_package_rejected(self):
+  test=UpdateTests();test.setUp()
+  try:
+   test.make(test.base/'newsource','0.7.0');b=io.BytesIO()
+   with zipfile.ZipFile(b,'w') as z:
+    for p in (test.base/'newsource').rglob('*'):
+     if p.is_file():z.write(p,'signalhunter/'+str(p.relative_to(test.base/'newsource')))
+   with self.assertRaisesRegex(ValueError,'Missing application files'):u.unpack(b.getvalue(),'0.7.0',test.base/'out')
+  finally:test.doCleanups()

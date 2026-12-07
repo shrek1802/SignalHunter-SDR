@@ -5,6 +5,11 @@ on:
     paths: [release-version.txt]
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish after verification (false runs checks and packaging only)
+        type: boolean
+        default: false
 permissions:
   contents: write
 concurrency:
@@ -17,6 +22,10 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install test dependencies
         run: python3 -m pip install numpy
+      - name: Install interface test dependencies
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Verify interface behavior
+        run: npm test
       - name: Validate version and test
         shell: bash
         run: |
@@ -28,9 +37,12 @@ jobs:
           version="${tag#v}"
           grep -F "result['version']='$version'" signalhunter/server.py
           cd signalhunter
-          python3 -m unittest discover -s tests -q
+          SIGNALHUNTER_DATA="$(mktemp -d)" python3 -m unittest discover -s tests -q
           node --check web/app.js
           node --check web/radar.js
+          node --check web/marine.js
+          node --check web/aircraft.js
+          bash -n ./*.sh
           node tests/test_map_lifecycle.cjs
       - name: Package tracked source only
         shell: bash
@@ -40,6 +52,7 @@ jobs:
           git archive --format=zip --output="$name" HEAD signalhunter
           sha256sum "$name" > "$name.sha256"
       - name: Publish public release
+        if: github.event_name != 'workflow_dispatch' || inputs.publish
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash

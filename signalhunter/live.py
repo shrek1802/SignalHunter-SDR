@@ -2,6 +2,7 @@
 import base64, collections, math, os, secrets, select, subprocess, threading, time
 import numpy as np
 from recognition import RATE
+from receiver import launch
 BLOCK=65536
 AUDIO_RATE=32000
 
@@ -93,7 +94,7 @@ class Live:
         # Keep visual range inside tuner passband and avoid its DC spike.
         try:
             with open(self.data/'receiver.log','a') as log:
-                p=subprocess.Popen(['rtl_sdr','-f',str(center),'-s',str(RATE),'-g',str(self.gain),'-'],stdout=subprocess.PIPE,stderr=log,bufsize=0); self.proc=p
+                p=launch(['rtl_sdr','-f',str(center),'-s',str(RATE),'-g',str(self.gain),'-'],self.data,stdout=subprocess.PIPE,stderr=log,bufsize=0); self.proc=p
                 raw=bytearray(); deadline=time.monotonic()+8
                 while not self.stop.is_set() and time.monotonic()-self.last<12:
                     if not select.select([p.stdout],[],[],.2)[0]:

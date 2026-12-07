@@ -5,6 +5,7 @@ cd "$(dirname "$(readlink -f "$0")")"
 sudo apt update
 sudo apt install -y python3 python3-numpy rtl-sdr ffmpeg
 bash prepare-radar.sh
+bash prepare-marine.sh
 DEST="$HOME/signalhunter/app"
 mkdir -p "$DEST/web" "$HOME/signalhunter/data"
 install -m 644 ./*.py "$DEST/"
