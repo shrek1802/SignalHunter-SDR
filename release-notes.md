@@ -1,7 +1,9 @@
-## V0.5.7 — Flight inspector and live history refresh
+## V0.5.8 — Intelligent discovery
 
-- Left-hand aircraft details panel, selected trail highlight, follow and fit controls, altitude and speed charts.
-- Optional online aircraft metadata, callsign route reference and credited linked photo thumbnails via adsbdb and Planespotters.
-- Local aircraft history auto-refresh every five seconds and saved count, including aircraft without positions.
-- Local positions and flight trails remain sourced from your receiver. Trails are live-session only; persistent history is summary records. Online results may be missing or outdated; no live schedules or full global flight paths.
-- Existing map tile lifecycle and receiver operation retained. No new dependencies.
+- Curated UK allocation hints and expected modulation, with frequency-aware analysis bandwidth and explicit unverified identity.
+- Persistent smart-analysis queue revisits existing discoveries, backs off weak/overloaded/failed captures and respects ignored signals.
+- Optional adaptive gain during smart analysis, LNA profile and conservative per-band sweep gain reduction after clipping.
+- Queue count, active gain, allocation details, saved per-frequency gain and supported listening mode.
+- No raw IQ or audio retained, no new dependencies, existing receiver permissions and radar retained.
+
+Not a complete UK frequency or licence database. Gain comparisons and physical receiver performance still require hardware validation. No RDS decoding, arbitrary private audio decoding or automatic interference deletion.

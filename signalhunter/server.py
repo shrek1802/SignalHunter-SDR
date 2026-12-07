@@ -36,6 +36,9 @@ with connect() as c:
     CREATE INDEX IF NOT EXISTS checks_session ON checks(session_id);
     CREATE INDEX IF NOT EXISTS checks_hz ON checks(hz);
     CREATE TABLE IF NOT EXISTS recognitions(hz INTEGER PRIMARY KEY, seen TEXT NOT NULL, result TEXT NOT NULL);''')
+    c.executescript('''CREATE TABLE IF NOT EXISTS analysis_queue(hz INTEGER PRIMARY KEY,attempts INTEGER NOT NULL DEFAULT 0,next_try REAL NOT NULL DEFAULT 0,outcome TEXT NOT NULL DEFAULT 'pending');
+    CREATE TABLE IF NOT EXISTS signal_preferences(hz INTEGER PRIMARY KEY,gain REAL NOT NULL,mode TEXT NOT NULL DEFAULT '');
+    CREATE INDEX IF NOT EXISTS queue_due ON analysis_queue(next_try);''')
     if 'ignored' not in {r[1] for r in c.execute('PRAGMA table_info(signals)')}:
         c.execute('ALTER TABLE signals ADD COLUMN ignored INTEGER NOT NULL DEFAULT 0')
 
@@ -60,7 +63,40 @@ def cb_channel(hz):
             if abs(hz-f)<=4000: return name,i+1,f
     return None
 
+# Curated service hints, not a comprehensive allocation or licensee database.
+UK_SOURCE='https://www.ofcom.org.uk/spectrum/frequencies/uk-fat'
+UK_HINTS=[
+ (88,108,'FM broadcasting','WFM',180000,'broadcast'),
+ (144,146,'Amateur radio','FM / SSB / data',12000,'hobby'),
+ (430,440,'Amateur / shared spectrum','FM / SSB / data',12000,'shared'),
+ (28,29.7,'Amateur radio','SSB / FM / data',12000,'hobby'),
+ (50,52,'Amateur radio','SSB / FM / data',12000,'hobby'),
+ (70,70.5,'Amateur radio','SSB / FM / data',12000,'hobby'),
+ (174,230,'VHF Band III / DAB broadcasting','Digital / OFDM',None,'shared'),
+ (433.05,434.79,'Shared short-range devices / amateur','Digital / bursts / other',None,'shared'),
+ (446,446.2,'PMR446 / shared use','Analogue or digital',None,'shared'),
+ (863,870,'Short-range devices / shared use','Digital / bursts / other',None,'shared'),
+ (108,117.975,'Aeronautical navigation allocation','Navigation signals',None,'allocation'),
+ (117.975,137,'Aeronautical mobile allocation','Various',None,'allocation'),
+ (1089.5,1090.5,'1090 MHz aircraft surveillance','Pulse data',None,'data'),
+ (470,694,'UHF broadcasting / shared use','Digital / other',None,'shared'),
+]
+def allocation(hz):
+    cb=cb_channel(hz)
+    if cb:
+        return dict(service=f'CB {cb[0]} channel {cb[1]} candidate',expected='FM' if cb[0]=='UK' else 'FM / AM / SSB',bandwidth=9000,kind='hobby',source=UK_SOURCE)
+    matches=[r for r in UK_HINTS if r[0]*1e6<=hz<r[1]*1e6]
+    if matches:
+        a,b,service,expected,bw,kind=min(matches,key=lambda r:r[1]-r[0])
+        return dict(service=service,expected=expected,bandwidth=bw,kind=kind,source=UK_SOURCE)
+    return dict(service='Unclassified allocation',expected='Unknown',bandwidth=None,kind='unknown',source=UK_SOURCE)
+
+def analysis_bandwidth(hz,estimated):
+    return allocation(hz)['bandwidth'] or max(5000,min(190000,int(estimated or 25000)))
+
 def category(hz,bw):
+    hint=allocation(hz)
+    if hint['kind']!='unknown': return hint['service']
     cb=cb_channel(hz)
     if cb: return f'CB {cb[0]} channel {cb[1]} candidate'
     if 88e6<=hz<=108e6: return 'FM broadcast band'
@@ -85,9 +121,11 @@ def signal_details(hz):
     checks=rows('SELECT count(*) AS total,coalesce(sum(detected),0) AS positive FROM checks WHERE hz=?',(hz,))[0]
     modes=audio_modes(hz)
     label=category(hz,record['bandwidth']) if record else 'Unclassified RF activity'
-    if cb_channel(hz): label=category(hz,record['bandwidth'] if record else 0)
-    elif 'fm' in modes: label='UK amateur band candidate'
-    return {'hz':hz,'record':record,'observations':obs,'checks':checks,'category':label,'audio_modes':modes,'recognition':recognition_for(hz)}
+    hint=allocation(hz)
+    if hint['kind']!='unknown': label=hint['service']
+    prefs=rows('SELECT gain,mode FROM signal_preferences WHERE hz=?',(hz,))
+    queue=rows('SELECT attempts,next_try,outcome FROM analysis_queue WHERE hz=?',(hz,))
+    return {'hz':hz,'record':record,'observations':obs,'checks':checks,'category':label,'audio_modes':modes,'recognition':recognition_for(hz),'allocation':hint,'preferences':prefs[0] if prefs else None,'analysis_queue':queue[0] if queue else None}
 
 def recognition_for(hz):
     saved=rows('SELECT seen,result FROM recognitions WHERE hz=?',(hz,))
@@ -105,7 +143,7 @@ def capture_recognition(hz,bw,gain,persist=True):
             if STOP.is_set(): return None
             if rc: raise RuntimeError('I/Q capture failed; check receiver.log')
             iq.seek(0); raw=iq.read(RATE*2)
-            result=classify(raw,hz,center,bw)
+            result=classify(raw,hz,center,analysis_bandwidth(hz,bw))
             if persist: save_recognition(hz,result)
             return result
         finally:
@@ -133,6 +171,52 @@ def manual_recognition(hz,bw,gain,lna=False):
         return recognition_for(hz)
     finally:
         with LOCK: state.update(mode='idle',message='Receiver ready')
+
+GAIN_STEPS=(0.9,3.7,7.7,14.4,20.7,29.7,38.6,49.6)
+def bounded_gain(value,lna=False):
+    cap=29.7 if lna else 49.6
+    return min((g for g in GAIN_STEPS if g<=cap),key=lambda g:abs(g-value))
+
+def auto_gain_trials(hz,bw,gain,lna,deadline=None):
+    start=bounded_gain(gain,lna)
+    lower=[g for g in GAIN_STEPS if g<start]
+    higher=[g for g in GAIN_STEPS if start<g<=(29.7 if lna else 49.6)]
+    trials=[]
+    for g in (start, lower[max(0,len(lower)-2)] if lower else 0.9, higher[0] if higher else start,0.9):
+        if any(x[0]==g for x in trials): continue
+        if STOP.is_set() or (deadline is not None and time.monotonic()+13>=deadline): break
+        if trials and trials[-1][1]['clip_percent']>=0.5 and g>trials[-1][0]: continue
+        r=capture_recognition(hz,bw,g,persist=False)
+        if r is None: break
+        trials.append((g,r))
+        if len(trials)>=3 and any(r['clip_percent']<.5 for _,r in trials): break
+    return select_gain(trials) if trials and not STOP.is_set() else None
+
+def due_candidates(a,b,limit=2):
+    return rows("""SELECT s.hz,s.bandwidth,s.snr,coalesce(q.attempts,0) AS attempts FROM signals s
+    LEFT JOIN analysis_queue q ON q.hz=s.hz LEFT JOIN recognitions r ON r.hz=s.hz
+    WHERE s.ignored=0 AND s.hz BETWEEN ? AND ? AND coalesce(q.next_try,0)<=?
+    AND (q.hz IS NOT NULL OR r.hz IS NULL OR datetime(r.seen)<datetime('now','-1 day'))
+    ORDER BY coalesce(q.next_try,0),s.favorite DESC,s.first_seen ASC,s.snr DESC LIMIT ?""",(round(a*1e6),round(b*1e6),time.time(),limit))
+
+def queue_result(hz,outcome,attempts):
+    delay=86400 if outcome=='analysed' else min(3600,120*2**min(attempts,5))
+    with connect() as c: c.execute('INSERT INTO analysis_queue VALUES(?,?,?,?) ON CONFLICT(hz) DO UPDATE SET attempts=excluded.attempts,next_try=excluded.next_try,outcome=excluded.outcome',(hz,attempts+1,time.time()+delay,outcome))
+
+def queue_counts():
+    return rows("""SELECT count(*) AS eligible,
+    coalesce(sum(CASE WHEN coalesce(q.next_try,0)<=? THEN 1 ELSE 0 END),0) AS due
+    FROM signals s LEFT JOIN analysis_queue q ON s.hz=q.hz LEFT JOIN recognitions r ON s.hz=r.hz
+    WHERE s.ignored=0 AND (q.hz IS NOT NULL OR r.hz IS NULL OR datetime(r.seen)<datetime('now','-1 day'))""",(time.time(),))[0]
+
+def retry_analysis(hz):
+    with connect() as c:
+        if not c.execute('SELECT 1 FROM signals WHERE hz=? AND ignored=0',(hz,)).fetchone(): raise ValueError('Choose a saved, non-ignored signal')
+        c.execute("INSERT INTO analysis_queue VALUES(?,0,0,'pending') ON CONFLICT(hz) DO UPDATE SET next_try=0,outcome='pending'",(hz,))
+
+def save_preferences(hz,gain,mode):
+    if not 24000000<=hz<=1750000000 or not math.isfinite(gain) or gain not in GAIN_STEPS or (mode and mode not in audio_modes(hz)): raise ValueError('Invalid saved receiver settings')
+    with connect() as c: c.execute('INSERT INTO signal_preferences VALUES(?,?,?) ON CONFLICT(hz) DO UPDATE SET gain=excluded.gain,mode=excluded.mode',(hz,gain,mode))
 
 def safe_stop(p):
     if p and p.poll() is None:
@@ -273,15 +357,15 @@ def capture_band(params,deadline):
 def smart_worker(sid,params):
     status='complete'; error=None
     deadline=time.monotonic()+params['duration']*60 if params['duration'] else None
-    plan=band_plan(params['start'],params['end']); cycle=0; checked={}; recognised={}
+    plan=band_plan(params['start'],params['end']); cycle=0; checked={}; band_gains={}
     def expired(): return STOP.is_set() or (deadline is not None and time.monotonic()+params['interval']+1>=deadline)
     try:
         while not expired():
             cycle+=1
             for i,(a,b) in enumerate(plan):
                 if expired(): break
-                band=dict(params,start=a,end=b)
-                with LOCK: state.update(message=f'Discovery · band {i+1}/{len(plan)}',band=[a,b],cycle=cycle,phase='sweep')
+                band=dict(params,start=a,end=b,gain=band_gains.get(i,bounded_gain(params['gain'],params.get('lna',False)) if params.get('adaptive') else params['gain']))
+                with LOCK: state.update(message=f'Discovery · band {i+1}/{len(plan)}',band=[a,b],cycle=cycle,phase='sweep',active_gain=band['gain'])
                 sweep=capture_band(band,deadline)
                 if not sweep: break
                 new=commit_sweep(sweep,sid,band)
@@ -289,24 +373,43 @@ def smart_worker(sid,params):
                 with LOCK: peaks=list(latest.get('peaks',[]))
                 candidates=[p for p in peaks if time.monotonic()-checked.get(p['hz'],-1e9)>120]
                 fresh={p[0] for p in new}; candidates.sort(key=lambda p:(p['hz'] not in fresh,checked.get(p['hz'],-1e9),-p['snr']))
-                for candidate in candidates[:2]:
+                for candidate in candidates[:1 if params.get('auto_analyse') else 2]:
                     if expired(): break
                     hz=candidate['hz']; f=hz/1e6; checked[hz]=time.monotonic()
                     lo=max(24,min(1749,f-.4)); hi=lo+1
                     # Offset centre so the target is not on the DC bin.
                     with LOCK: state.update(message=f'Checking {f:.3f} MHz',phase='verify',band=[lo,hi])
-                    detail=capture_band(dict(params,start=lo,end=hi,bin=5,interval=min(5,params['interval'])),deadline)
+                    detail=capture_band(dict(band,start=lo,end=hi,bin=5,interval=min(5,params['interval'])),deadline)
                     if not detail: break
                     _,peaks2=analyze(detail,params['threshold'],False,True)
                     tol=max(10000,min(100000,candidate['bandwidth']//2+params['bin']*1000))
                     matches=[p for p in peaks2 if abs(p[0]-hz)<=tol]
                     with connect() as c: c.execute('INSERT INTO checks(session_id,hz,seen,detected,snr) VALUES(?,?,?,?,?)',(sid,hz,now(),int(bool(matches)),max((p[2] for p in matches),default=None)))
-                    if params.get('auto_analyse') and matches and time.monotonic()-recognised.get(hz,-1e9)>600 and not STOP.is_set() and (deadline is None or time.monotonic()+15<deadline):
-                        recognised[hz]=time.monotonic()
-                        with LOCK: state.update(message=f'Analysing {f:.3f} MHz',phase='recognition')
-                        try: capture_recognition(hz,max(matches,key=lambda p:p[2])[3],params['gain'])
+                # Persistent queue is independent of whether a candidate appeared in this sweep.
+                if params.get('auto_analyse'):
+                    for candidate in due_candidates(a,b,2):
+                        if expired() or (deadline is not None and time.monotonic()+13>=deadline): break
+                        hz=candidate['hz']; attempts=candidate['attempts']
+                        with LOCK: state.update(message=f'Queued analysis · {hz/1e6:.5f} MHz',phase='recognition')
+                        try:
+                            if params.get('adaptive'):
+                                r=auto_gain_trials(hz,candidate['bandwidth'],band['gain'],params.get('lna',False),deadline)
+                            else:
+                                r=capture_recognition(hz,candidate['bandwidth'],band['gain'],persist=False)
+                            if r is None or STOP.is_set(): break
+                            # Clipping is a receiver diagnostic, not a reason to delete a signal.
+                            if r.get('overloaded') or r.get('clip_percent',0)>=.5:
+                                r.update(label='Unknown / possible overload',confidence='Low',mode='—',reason='ADC clipping makes classification unreliable.')
+                                outcome='overload'
+                            elif r.get('label')=='Weak / not confirmed': outcome='weak'
+                            else: outcome='analysed'
+                            save_recognition(hz,r); queue_result(hz,outcome,attempts)
+                            if params.get('adaptive') and (outcome=='overload' or any(x['gain']==band['gain'] and x['clip_percent']>=.5 for x in r.get('gain_trials',[]))):
+                                lower=[g for g in GAIN_STEPS if g<band['gain']]
+                                if lower: band_gains[i]=min(r.get('selected_gain',lower[-1]),lower[-1])
                         except (RuntimeError,ValueError,OSError,subprocess.TimeoutExpired) as e:
-                            with open(DATA/'receiver.log','a') as log: log.write(f'Analysis skipped: {e}\n')
+                            queue_result(hz,'retry',attempts)
+                            with open(DATA/'receiver.log','a') as log: log.write(f'Queued analysis skipped: {e}\n')
             # No tight loop when an incomplete band is returned near expiry.
             if expired(): break
         if STOP.is_set(): status='stopped'
@@ -323,6 +426,8 @@ def start_scan(body):
     for k in ('interval','duration','bin'): params[k]=int(params[k])
     params['smart']=str(body.get('smart','false')).lower() in ('true','1','on','smart')
     params['auto_analyse']=str(body.get('auto_analyse','false')).lower() in ('true','1','on')
+    params['adaptive']=str(body.get('adaptive','false')).lower() in ('true','1','on')
+    params['lna']=str(body.get('lna','false')).lower() in ('true','1','on')
     params['cb']=26.95<=params['start']<params['end']<=28.01 and params['bin']<=2 and not params['smart']
     if not (24<=params['start']<params['end']<=1750 and .1<=params['end']-params['start']<=(1726 if params['smart'] else 100) and 0<=params['gain']<=49.6 and 3<=params['threshold']<=30 and 2<=params['interval']<=60 and 0<=params['duration']<=1440 and 1<=params['bin']<=100): raise ValueError('Check settings: 24–1750 MHz, span 0.1–100 MHz (or full range in smart mode), duration 0–1440 min, gain 0–49.6 dB, threshold 3–30 dB')
     with LOCK:
@@ -351,7 +456,7 @@ def get_status():
         result['total']=c.execute('SELECT count(*) FROM signals').fetchone()[0]
         result['hits']=c.execute('SELECT count(*) FROM observations').fetchone()[0]
         result['session_hits']=c.execute('SELECT count(DISTINCT signal_id) FROM observations WHERE session_id=?',(result['session'],)).fetchone()[0]
-    result['health']=health(); result['version']='0.5.7'; return result
+    result['analysis_queue']=queue_counts(); result['health']=health(); result['version']='0.5.8'; return result
 
 def rows(q,args=()):
     with connect() as c: return [dict(x) for x in c.execute(q,args).fetchall()]
@@ -364,8 +469,8 @@ def compare_sessions(a,b):
         if not r or r[0]['status'] not in ('complete','stopped'): raise ValueError('Choose finished scan sessions')
         sessions.append(r[0]); measurements.append({x['hz']:x for x in rows('SELECT hz,avg(snr) AS snr,count(*) AS hits FROM observations WHERE session_id=? GROUP BY hz',(sid,))})
     pa,pb=(json.loads(s['params']) for s in sessions)
-    keys=('start','end','gain','threshold','bin','interval','smart')
-    mismatches=[k for k in keys if pa.get(k,False if k=='smart' else None)!=pb.get(k,False if k=='smart' else None)]
+    keys=('start','end','gain','threshold','bin','interval','smart','adaptive','lna')
+    mismatches=[k for k in keys if pa.get(k,False if k in ('smart','adaptive','lna') else None)!=pb.get(k,False if k in ('smart','adaptive','lna') else None)]
     aa,bb=measurements; common=sorted(aa.keys() & bb.keys())
     details=[{'hz':hz,'a':round(aa[hz]['snr'],2),'b':round(bb[hz]['snr'],2),'delta':round(bb[hz]['snr']-aa[hz]['snr'],2)} for hz in common]
     return {'sessions':sessions,'mismatches':mismatches,'counts':[len(aa),len(bb)],'common':len(common),'only_a':len(aa.keys()-bb.keys()),'only_b':len(bb.keys()-aa.keys()),'median_delta':round(statistics.median(x['delta'] for x in details),2) if details else None,'details':details[:1000]}
@@ -384,7 +489,7 @@ class Handler(BaseHTTPRequestHandler):
         u=urlparse(self.path); p=u.path; q=parse_qs(u.query)
         if p=='/api/update/status': return self.reply(updater.status())
         if p=='/api/update/check':
-            try: return self.reply(updater.release('0.5.7'))
+            try: return self.reply(updater.release('0.5.8'))
             except Exception as e: return self.reply({'error':'GitHub release check failed: '+str(e)},503)
         if p=='/api/radar': return self.reply(radar.status())
         if p=='/api/radar/lookup':
@@ -400,6 +505,7 @@ class Handler(BaseHTTPRequestHandler):
             result=rows('SELECT signals.*, (SELECT count(*) FROM checks WHERE checks.hz=signals.hz AND detected=1) AS confirmations FROM signals ORDER BY favorite DESC,last_seen DESC LIMIT 1000')
             for item in result:
                 item['category']=category(item['hz'],item['bandwidth'])
+                item['allocation']=allocation(item['hz'])
                 item['recognition']=recognition_for(item['hz'])
                 item['type']=signal_type(item['recognition'])
             return self.reply(result)
@@ -450,7 +556,7 @@ class Handler(BaseHTTPRequestHandler):
                 with LOCK:
                     if state['mode']!='idle': raise ValueError('Stop scanning, listening or radar first')
                     if not Path('/etc/systemd/system/signalhunter-update.path').is_file(): raise ValueError('Update service is not installed; run setup-updater.sh')
-                    updater.queue(str(body['version']),'0.5.7')
+                    updater.queue(str(body['version']),'0.5.8')
                 return self.reply({'ok':True},202)
             if updater.pending(): return self.reply({'error':'Software update in progress'},409)
             if p=='/api/radar/start':
@@ -482,6 +588,10 @@ class Handler(BaseHTTPRequestHandler):
                 if not 24_000_000<=hz<=1_750_000_000 or not 0<=gain<=49.6 or not 0<=bw<=2_000_000: raise ValueError('Invalid analysis settings')
                 try: return self.reply({'recognition':manual_recognition(hz,bw,gain,body.get('lna') is True)})
                 except (RuntimeError,OSError,subprocess.TimeoutExpired) as e: return self.reply({'error':str(e)},503)
+            elif p=='/api/signal/retry':
+                retry_analysis(int(body['hz']))
+            elif p=='/api/signal/preferences':
+                save_preferences(int(body['hz']),float(body['gain']),str(body.get('mode','')))
             elif p=='/api/signal/ignore':
                 with connect() as c: c.execute('UPDATE signals SET ignored=? WHERE id=?',(int(bool(body['ignored'])),int(body['id'])))
             elif p=='/api/signal/update':

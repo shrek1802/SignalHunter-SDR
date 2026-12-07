@@ -73,3 +73,7 @@ Aircraft radar reception monitor: recent aircraft RSSI, decoder mean/peak power 
 ## V0.5.7
 
 Aircraft inspector on the left, optional on-demand aircraft and callsign metadata from adsbdb and credited linked Planespotters thumbnails, local altitude/speed history, selected trail highlight and follow controls. History refreshes every five seconds while the radar page is open. Routes are reference lookups rather than live schedules. Online lookup sends only selected aircraft identifiers; no receiver coordinates, tracking feed or third-party database are uploaded. Local trails remain session-only, and saved history remains aircraft summaries. No additional dependencies.
+
+## V0.5.8
+
+Curated UK frequency service hints (not a complete UKFAT or licence database), expected modulation and analysis bandwidth. Persistent smart-analysis queue with bounded retries and cooldown; optional adaptive gain and LNA profile, conservative overload handling, lower gain on affected sweep bands. Saved per-frequency manual gain and permitted demodulation mode. The queue stores waveform metrics only, not audio or messages. Existing audio permissions and single-receiver ownership remain unchanged. Source reference: https://www.ofcom.org.uk/spectrum/frequencies/uk-fat .
