@@ -77,3 +77,7 @@ Aircraft inspector on the left, optional on-demand aircraft and callsign metadat
 ## V0.5.8
 
 Curated UK frequency service hints (not a complete UKFAT or licence database), expected modulation and analysis bandwidth. Persistent smart-analysis queue with bounded retries and cooldown; optional adaptive gain and LNA profile, conservative overload handling, lower gain on affected sweep bands. Saved per-frequency manual gain and permitted demodulation mode. The queue stores waveform metrics only, not audio or messages. Existing audio permissions and single-receiver ownership remain unchanged. Source reference: https://www.ofcom.org.uk/spectrum/frequencies/uk-fat .
+
+## V0.5.9
+
+Categorised database with server-side group counts and 500-row pages, favourites, overload view, lifecycle, 7-day UTC observation heatmap, and classification change history. Smart strategies (automatic, discovery, investigation, monitor), optional continuous scan restart recovery, two bounded sweep retries, non-destructive SQLite optimisation and bounded receiver log rotation. Live relative signal estimate, selectable squelch and mobile focus view. Optional redsea RDS support requires a separately installed `redsea` executable (see https://github.com/windytan/redsea). It uses bounded public FM captures; station names require repeated matching PS/PI. No automatic installation of third-party software. Category ranges are hints and do not establish identity or permission. No raw IQ or audio retained.

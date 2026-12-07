@@ -13,6 +13,14 @@ def spectrum(iq,hz,center):
     use=abs(f-hz)<=200000
     return {'start':float(f[use][0]),'step':float(RATE/n),'values':np.round(10*np.log10(np.maximum(p[use],1e-14)),1).tolist()}
 
+def channel_snr(iq,hz,center,mode):
+    n=2048; z=iq[:len(iq)//n*n].reshape(-1,n)
+    p=np.mean(abs(np.fft.fft(z*np.hanning(n),axis=1))**2,axis=0)
+    f=center+np.fft.fftfreq(n,1/RATE)-hz
+    half=95000 if mode=='wbfm' else 7500
+    sig=p[abs(f)<=half];noise=p[(abs(f)>half+15000)&(abs(f)<half+55000)]
+    return round(float(10*np.log10(max(float(np.mean(sig)),1e-12)/max(float(np.median(noise)),1e-12))),1)
+
 class Demod:
     def __init__(self,mode): self.mode=mode; self.prev=None; self.dc=0.; self.deem=0.
     def run(self,iq,hz,center,offset):
@@ -45,28 +53,33 @@ class Demod:
 
 class Live:
     def __init__(self,lock,state,data):
-        self.lock=lock; self.state=state; self.data=data; self.token=None; self.frame=None; self.frames=collections.deque(maxlen=16); self.audio=collections.deque(maxlen=32); self.seq=0; self.mode=''; self.error=None; self.stop=threading.Event(); self.proc=None; self.last=0
+        self.lock=lock; self.state=state; self.data=data; self.token=None; self.frame=None; self.frames=collections.deque(maxlen=16); self.audio=collections.deque(maxlen=32); self.seq=0; self.mode=''; self.error=None; self.stop=threading.Event(); self.proc=None; self.last=0; self.squelch=0.; self.squelched=False
     def start(self,hz,gain):
         with self.lock:
             if self.state['mode']!='idle': raise ValueError('Receiver busy; stop scanning, listening or radar first')
-            self.token=secrets.token_urlsafe(18); self.hz=hz; self.gain=gain; self.frame=None; self.frames.clear(); self.audio.clear(); self.seq=0; self.mode=''; self.error=None; self.stop.clear(); self.last=time.monotonic(); self.state.update(mode='live-detail',message=f'Live signal {hz/1e6:.3f} MHz',error=None)
+            self.token=secrets.token_urlsafe(18); self.hz=hz; self.gain=gain; self.frame=None; self.frames.clear(); self.audio.clear(); self.seq=0; self.mode=''; self.error=None; self.squelch=0.; self.squelched=False; self.stop.clear(); self.last=time.monotonic(); self.state.update(mode='live-detail',message=f'Live signal {hz/1e6:.3f} MHz',error=None)
             threading.Thread(target=self.worker,args=(self.token,),daemon=True).start(); return self.token
     def check(self,token):
         if not token or token!=self.token: raise ValueError('Live session expired')
     def poll(self,token,after,visual_after):
         with self.lock:
             self.check(token); self.last=time.monotonic()
-            return {'active':self.state['mode']=='live-detail','error':self.error,'frame':self.frame,'frames':[f for f in self.frames if f['seq']>visual_after],'audio':[{'seq':s,'pcm':base64.b64encode(a).decode()} for s,a in self.audio if s>after],'rate':AUDIO_RATE,'gain':self.gain,'mode':self.mode,'audio_seq':self.seq}
+            return {'active':self.state['mode']=='live-detail','error':self.error,'frame':self.frame,'frames':[f for f in self.frames if f['seq']>visual_after],'audio':[{'seq':s,'pcm':base64.b64encode(a).decode()} for s,a in self.audio if s>after],'rate':AUDIO_RATE,'gain':self.gain,'mode':self.mode,'audio_seq':self.seq,'squelched':self.squelched,'squelch':self.squelch}
     def set_mode(self,token,mode):
         with self.lock:
             self.check(token)
             if self.state['mode']!='live-detail' or self.stop.is_set(): raise ValueError('Live receiver not active')
             self.mode=mode; self.audio.clear(); self.last=time.monotonic(); return self.seq
+    def set_squelch(self,token,threshold):
+        with self.lock:
+            self.check(token)
+            if not math.isfinite(threshold) or not 0<=threshold<=30: raise ValueError('Invalid squelch threshold')
+            self.squelch=threshold
     def request_stop(self,token):
         with self.lock:
             self.check(token); self.stop.set()
     def worker(self,token):
-        p=None; demod=None; lastmode=''; offset=0; count=0; visual_seq=0
+        p=None; demod=None; lastmode=''; offset=0; count=0; visual_seq=0; snr=0.
         center=self.hz+250000 if self.hz<=1749750000 else self.hz-250000
         # Keep visual range inside tuner passband and avoid its DC spike.
         try:
@@ -83,12 +96,15 @@ class Live:
                     if len(raw)<BLOCK*2: continue
                     a=np.frombuffer(bytes(raw),dtype=np.uint8).reshape(-1,2).astype(np.float32); raw.clear(); iq=((a[:,0]-127.5)+1j*(a[:,1]-127.5))/128
                     count+=1; mode=self.mode
+                    if count%4==0 or count==1: snr=channel_snr(iq,self.hz,center,mode or ('wbfm' if 88e6<=self.hz<108e6 else 'fm'))
                     if count%4==0:
-                        frame=spectrum(iq,self.hz,center); visual_seq+=1; frame['seq']=visual_seq; frame['clip_percent']=round(float(np.mean((a<=1)|(a>=254))*100),3)
+                        frame=spectrum(iq,self.hz,center); visual_seq+=1; frame['seq']=visual_seq; frame['snr']=snr; frame['clip_percent']=round(float(np.mean((a<=1)|(a>=254))*100),3)
                         with self.lock:self.frame=frame; self.frames.append(frame)
-                    if mode!=lastmode: demod=Demod(mode) if mode else None; lastmode=mode
+                    if mode!=lastmode: demod=Demod(mode) if mode else None; lastmode=mode; self.squelched=False
                     if demod:
                         pcm=demod.run(iq,self.hz,center,offset)
+                        self.squelched=bool(self.squelch and snr<self.squelch)
+                        if self.squelched: pcm=bytes(len(pcm))
                         with self.lock:
                             if mode==self.mode: self.seq+=1; self.audio.append((self.seq,pcm))
                     offset+=len(iq)

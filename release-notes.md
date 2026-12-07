@@ -1,9 +1,10 @@
-## V0.5.8 — Intelligent discovery
+## V0.5.9 — Signal database centre
 
-- Curated UK allocation hints and expected modulation, with frequency-aware analysis bandwidth and explicit unverified identity.
-- Persistent smart-analysis queue revisits existing discoveries, backs off weak/overloaded/failed captures and respects ignored signals.
-- Optional adaptive gain during smart analysis, LNA profile and conservative per-band sweep gain reduction after clipping.
-- Queue count, active gain, allocation details, saved per-frequency gain and supported listening mode.
-- No raw IQ or audio retained, no new dependencies, existing receiver permissions and radar retained.
+- Categorised catalogue, group totals, favourites, overload view and pagination; existing signal history retained.
+- Seven-day UTC observation heatmap and classification-change history.
+- Smart discovery, investigation, monitoring and automatic strategies; optional broad-band activity priorities without skipping bands; optional bounded error retry and restart recovery for continuous smart scans.
+- Optional FM RDS via separately installed redsea; manual and smart scan station lookup with repeated PS/PI.
+- Live relative signal estimate, squelch and mobile focus view.
+- Non-destructive SQLite optimisation, receiver log rotation and diagnostics.
 
-Not a complete UK frequency or licence database. Gain comparisons and physical receiver performance still require hardware validation. No RDS decoding, arbitrary private audio decoding or automatic interference deletion.
+Allocation hints are not confirmed identities. Activity counts are not airtime; no automatic observation deletion or raw content retention. RDS requires optional decoder installation. Hardware and mobile browser validation are still needed.
