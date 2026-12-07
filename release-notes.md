@@ -1,10 +1,8 @@
-## V0.6.1 — Autonomous operation
+## V0.6.2 — Signal analysis laboratory
 
-- Persistent opt-in discovery/radar schedule on a single receiver, manual stop disables schedule.
-- Learned per-antenna band gain and optional bounded adaptive threshold.
-- Custom overlapping frequency range categories with JSON import/removal, no change to reception permissions.
-- Manual tuner-offset comparison with saved evidence, no automatic interference deletion.
-- Five-minute system health history, USB device identification and uptime.
-- Seven-day coarse aircraft reception coverage overlay.
+- Averaged FFT spectrum and relative floor, estimated occupied energy span and energy centroid, variability and capture quality.
+- Deep manual analysis with repeat measurements at alternate tuner offsets, using the same selected gain.
+- Optional bounded repeat analysis of uncertain, measurable smart-scan candidates; inconsistent measurements remain eligible for retry.
+- Compact analysis history per frequency and new evidence display in the existing signal inspector.
 
-No new dependencies. Hardware operation and browser layout require real-device validation. HackRF support is enumeration only; simultaneous receivers, advanced protocol decoding and automatic NAS/restore workflows remain future work.
+Estimates are limited to the selected channel. Weak, clipped or edge-limited bandwidth estimates are withheld. No protocol or private message decoding. Existing data and dashboard retained; physical SDR and browser verification still required.
