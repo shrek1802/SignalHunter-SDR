@@ -42,7 +42,7 @@ jobs:
           node --check web/radar.js
           node --check web/marine.js
           node --check web/aircraft.js
-          bash -n ./*.sh
+          for script in ./*.sh; do bash -n "$script"; done
           node tests/test_map_lifecycle.cjs
       - name: Package tracked source only
         shell: bash

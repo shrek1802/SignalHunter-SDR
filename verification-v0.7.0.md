@@ -12,7 +12,10 @@ Baseline: GitHub V0.6.5, commit `05d179cb7704c3c0848e9ea0204bbde514c6674a`. The 
 - Existing map lifecycle test passes. All four application JavaScript files pass `node --check`; installer/updater shell scripts pass `bash -n`. Python modules compile; `git diff --check` passes.
 - Live public sample `40621d`: adsbdb identity and Planespotters photograph returned successfully.
 - Live Wikimedia type query selected **Saudia Boeing 777-368ER**, credited to **Meshari Alawfi**, CC BY 4.0; the unmodified 38,806-byte JPEG thumbnail was successfully cached in a temporary directory with attribution metadata. It is labelled an aircraft-type example, not the sample airframe.
+- Locally generated tracked-source release ZIP (162,539 bytes) passes both the unchanged V0.6.5 update engine and the V0.7.0 package validator. No runtime database, credentials, image cache or node_modules are included.
 - Existing GitHub release workflow retained: tests precede tracked-source ZIP and SHA-256 packaging and publication. CI also runs the new interface tests. Version is V0.7.0 in release-version, server API, updater, update health check and interface.
+
+GitHub verification-only run [47808646238](https://github.com/shrek1802/SignalHunter-SDR/actions/runs/47808646238) passed tests and packaging; publication was explicitly disabled.
 
 ## Failures encountered and resolved
 
