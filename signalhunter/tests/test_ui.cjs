@@ -4,7 +4,7 @@ const {JSDOM,VirtualConsole}=require('jsdom');
 const root=path.resolve(__dirname,'../web'),errors=[],posts=[];
 const vc=new VirtualConsole();vc.on('jsdomError',e=>errors.push(e.message));
 const dom=new JSDOM(fs.readFileSync(path.join(root,'index.html'),'utf8'),{url:'http://localhost:8080',runScripts:'dangerously',pretendToBeVisual:true,virtualConsole:vc});
-const w=dom.window,d=w.document,$=id=>d.getElementById(id);let mode='idle',marineRunning=false;
+const w=dom.window,d=w.document,$=id=>d.getElementById(id);const style=d.createElement('style');style.textContent=fs.readFileSync(path.join(root,'style.css'),'utf8');d.head.append(style);let mode='idle',marineRunning=false;
 const photo={url:'/api/aircraft/photo?name='+'a'.repeat(64)+'.jpg',link:'https://commons.wikimedia.org/wiki/File:Test.jpg',credit:'Test photographer',license:'CC BY-SA 4.0',license_url:'https://creativecommons.org/licenses/by-sa/4.0/',provider:'Wikimedia Commons',match:'type',cached:true};
 const record={hex:'abc123',flight:'TEST1',first_seen:'2026-01-01T10:00:00Z',last_seen:'2026-01-01T10:01:00Z',updated:null,status:'retry',next_try:1,error:'Retry scheduled',metadata:{aircraft:{registration:'G-TEST',type:'Airbus A320'},photo}};
 const vessel={mmsi:'123456789',name:'TEST VESSEL',type:70,speed:12.3,heading:90,course:91,destination:'LONDON',distance:2.5,lat:50,lon:-1,seen:1,first_seen:record.first_seen,last_seen:record.last_seen};
@@ -34,7 +34,7 @@ append(fs.readFileSync(require.resolve('leaflet/dist/leaflet.js'),'utf8'));
 for(const name of ['app.js','radar.js','aircraft.js','marine.js'])append(fs.readFileSync(path.join(root,name),'utf8'));
 const settle=()=>new Promise(r=>setTimeout(r,30));
 (async()=>{
- await settle();assert.equal(errors.length,0,errors.join('\n'));
+ await settle();assert.equal(errors.length,0,errors.join('\n'));assert.match(w.getComputedStyle(d.querySelector('#marine .radar-layout')).gridTemplateColumns,/^330px/,'Inspector column must be narrow; map column must expand');
  // Main navigation routes to both modules and preserves the existing pages.
  $('navtoggle').click();assert($('navdrawer').open);d.querySelector('[data-page="marine"]').click();await settle();assert(!$('marine').hidden);assert($('dashboard').hidden);assert(!$('navdrawer').open);assert.equal($('marine-start').disabled,false);
  $('marine-start').click();await settle();assert.equal(mode,'marine');assert.equal($('marine-start').disabled,true);assert.equal($('marine-count').textContent,'1');assert.match($('marine-rows').textContent,/TEST VESSEL/);

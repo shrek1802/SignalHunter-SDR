@@ -15,4 +15,4 @@ Online identity and photo providers require internet and may lack an aircraft or
 
 ### Verification before publication
 
-See `verification-v0.7.0.md` for test results, corrected failures and outstanding browser/hardware checks. Do not describe this release as hardware-verified without completing those checks.
+93 Python tests, automated DOM/Leaflet interface tests, real Chrome desktop/mobile checks and live public photo-provider/cache checks passed. Browser checks used synthetic receiver data. All encountered failures were corrected; see `verification-v0.7.0.md`. Actual RTL-SDR reception, Raspberry Pi decoder compilation, reboot and USB recovery require physical hardware validation. This release is not hardware-verified.

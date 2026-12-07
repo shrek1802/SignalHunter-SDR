@@ -27,12 +27,13 @@ GitHub verification-only run [47808646238](https://github.com/shrek1802/SignalHu
 6. The original map lifecycle test failed once when invoked from the repository root because it opened `web/radar.js` relative to the working directory. It now resolves the script from its own file location and passes from either directory.
 7. The first live Commons fallback returned no image because Wikimedia now also uses `thumb.wikimedia.org`. Added that specific trusted host and a regression fixture; live selection and download now pass.
 8. Initial HTTP test error responses emitted resource-cleanup warnings; response objects are now explicitly closed.
+9. Real-browser desktop inspection found the marine map assigned to a narrow column by inherited radar CSS. Corrected the marine column widths and responsive breakpoint, rechecked screenshots at desktop and phone widths, and added an interface CSS regression assertion.
 
 No outstanding automated test failures at the final recorded run. Development dependency installation reports the upstream `whatwg-encoding` deprecation notice; it is test-only and not used by the installed Python application.
 
 ## Outstanding acceptance checks and limitations
 
-- **Real browser visual verification is incomplete.** The browse extension reported no connected browser, and the alternate browser host was unavailable. Automated DOM/Leaflet tests verify behavior, but do not verify actual browser rendering, responsive layout, map tile downloads or screenshots. A browser connection has been requested from the user.
+- **Real Chrome verification completed after browser pairing.** Checked Marine Radar at desktop and phone widths, actual OpenStreetMap tiles, synthetic AIS marker/inspector/history and start/stop, Aircraft Database photo rendering/credits/licence/type label and manual refresh, existing aircraft map and system management controls. Browser QA used an isolated localhost fixture with synthetic receiver data; it did not claim hardware reception. The desktop check caught inherited grid placement that made the marine map narrow; column sizing was corrected and desktop/mobile screenshots rechecked. Added a CSS regression assertion to the interface suite.
 - **No RTL-SDR or Raspberry Pi hardware is attached to this workspace.** Actual RF AIS/ADS-B decoding, simultaneous AIS channel reception, marine antenna performance, frequency correction, USB unplug/replug, physical reconnect, reboot and systemd permissions remain unverified here. Existing power/recovery logic is regression-tested, with AIS added to stop/reconnect contexts.
 - The pinned rtl-ais build script follows upstream's Makefile and prerequisites, but compilation on Raspberry Pi OS and hardware reception must be validated on the Pi. Gain and integer PPM correction can be set before starting AIS.
 - Existing in-app updates cannot install privileged system dependencies. Download/extract the release and run `bash signalhunter/prepare-marine.sh` once to enable AIS. Existing scanning and aircraft functions remain available without the AIS decoder. Manual install/update scripts build it before replacing the running app.
@@ -40,4 +41,4 @@ No outstanding automated test failures at the final recorded run. Development de
 - Only explicit supported free licences enable the bounded local JPEG cache. Planespotters thumbnails are credited remote links. Cache eviction can temporarily leave an old record's image unavailable until lookup refresh; identity/history are retained.
 - Marine diagnostics expose decoder liveness, supported report counts, channel counts, malformed sentences and last reception time. They do not claim RF strength or sample counts. AIS types outside 1/2/3/5/18/19/24/27 are ignored. This receiver is not navigational equipment.
 
-Publication should wait for the requested real-browser check. Physical hardware limitations must remain disclosed in release notes even after browser verification.
+The requested real-browser check is complete. Physical hardware limitations remain disclosed in release notes; this release is not hardware-verified.
