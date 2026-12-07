@@ -123,3 +123,14 @@ $('trail-play').onclick=()=>{if(trailTimer){clearInterval(trailTimer);trailTimer
 $('radar-rings').onchange=()=>renderDistanceRings(radarData?.location);
 async function loadRadarDaily(){if(current!=='radar')return;try{const d=await api('radar/daily'),t=$('radar-daily');t.replaceChildren();for(const a of d){const r=t.insertRow();cell(r,a.day);cell(r,a.aircraft);cell(r,a.points);cell(r,value(a.range,' mi'))}if(!t.rows.length)empty(t,4,'No saved positions yet.')}catch(e){}}
 setInterval(loadRadarDaily,15000);
+
+let coverageLayers=[],coverageSeq=0;
+async function loadCoverage(){
+ const seq=++coverageSeq;for(const l of coverageLayers)l.remove();coverageLayers=[];
+ if(!$('radar-coverage').checked||!radarMap){text('coverage-info','');return}
+ try{const data=await api('radar/coverage');if(seq!==coverageSeq||!$('radar-coverage').checked||!radarMap)return;
+ const max=Math.max(1,...data.map(r=>r.points));for(const r of data){const opacity=.15+.55*Math.log1p(r.points)/Math.log1p(max);const l=L.rectangle([[r.lat,r.lon],[r.lat+.25,r.lon+.25]],{stroke:false,fillColor:'#35d6b2',fillOpacity:opacity}).addTo(radarMap);l.bindTooltip(r.points+' received positions · '+r.aircraft+' aircraft');coverageLayers.push(l)}
+ text('coverage-info',data.length+' observed 0.25° cells in the past seven days. Density depends on aircraft traffic and listening time; blank areas are not proof of no reception.');
+ }catch(e){if(seq===coverageSeq)text('coverage-info',e.message)}
+}
+$('radar-coverage').onchange=loadCoverage;

@@ -3,6 +3,7 @@
 import os, json, sqlite3, threading, time, subprocess, signal, csv, math, statistics, secrets, base64, hmac, shutil, re, tempfile
 from pathlib import Path
 from radar import Radar
+from autonomous import Scheduler, usb_inventory, adaptive_threshold
 from live import Live
 import updater
 from recognition import classify, RATE, signal_type, select_gain
@@ -47,7 +48,11 @@ with connect() as c:
     CREATE INDEX IF NOT EXISTS analysis_events_seen ON analysis_events(seen);
     CREATE TABLE IF NOT EXISTS receiver_events(id INTEGER PRIMARY KEY,seen TEXT NOT NULL,kind TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS band_samples(id INTEGER PRIMARY KEY,session_id INTEGER NOT NULL,seen TEXT NOT NULL,lo REAL NOT NULL,hi REAL NOT NULL,gain REAL NOT NULL,floor REAL NOT NULL);
-    CREATE INDEX IF NOT EXISTS band_samples_session ON band_samples(session_id);''')
+    CREATE INDEX IF NOT EXISTS band_samples_session ON band_samples(session_id);
+    CREATE TABLE IF NOT EXISTS learned_bands(profile TEXT NOT NULL,lo INTEGER NOT NULL,hi INTEGER NOT NULL,gain REAL NOT NULL,threshold REAL NOT NULL,seen TEXT NOT NULL,PRIMARY KEY(profile,lo,hi));
+    CREATE TABLE IF NOT EXISTS custom_ranges(id INTEGER PRIMARY KEY,lo INTEGER NOT NULL,hi INTEGER NOT NULL,name TEXT NOT NULL,source TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS system_samples(seen TEXT PRIMARY KEY,temp REAL,memory REAL,free_gb REAL,load REAL,usb INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS interference_tests(hz INTEGER PRIMARY KEY,seen TEXT NOT NULL,result TEXT NOT NULL);''')
     if 'ignored' not in {r[1] for r in c.execute('PRAGMA table_info(signals)')}:
         c.execute('ALTER TABLE signals ADD COLUMN ignored INTEGER NOT NULL DEFAULT 0')
 
@@ -128,23 +133,49 @@ def signal_catalog(group='all',offset=0,include_ignored=False):
       st.ps AS station_name,st.pi AS station_pi
       FROM signals s LEFT JOIN recognitions r ON r.hz=s.hz LEFT JOIN analysis_queue q ON q.hz=s.hz
       LEFT JOIN station_rds st ON st.hz=s.hz ORDER BY s.favorite DESC,s.last_seen DESC""")
-    counts={'all':0,'favourites':0,**{g:0 for g in GROUPS},'suspect':0,'ignored':0}
+    ranges=rows('SELECT * FROM custom_ranges ORDER BY hi-lo,id')
+    counts={'all':0,'favourites':0,**{g:0 for g in GROUPS},**{'Custom: '+r['name']:0 for r in ranges},'suspect':0,'ignored':0}
     selected=[]
     for r in records:
         raw=r.pop('waveform');seen=r.pop('analysed_at')
         try: rec=dict(json.loads(raw),seen=seen) if raw else None
         except (ValueError,TypeError): rec=None
         g=database_group(r['hz'],rec);life=lifecycle(rec,r['queue_outcome'],r['confirmations'])
+        custom=list(dict.fromkeys('Custom: '+x['name'] for x in ranges if x['lo']<=r['hz']<=x['hi']))
         suspect=life=='Overload suspected'
         if r['ignored']: counts['ignored']+=1
         else:
             counts['all']+=1;counts[g]+=1
+            for name in custom: counts[name]+=1
             counts['favourites']+=int(bool(r['favorite']));counts['suspect']+=int(suspect)
-        matches=(group=='all' or group==g or group=='favourites' and r['favorite'] or group=='suspect' and suspect or group=='ignored' and r['ignored'])
+        matches=(group=='all' or group==g or group in custom or group=='favourites' and r['favorite'] or group=='suspect' and suspect or group=='ignored' and r['ignored'])
         if matches and (not r['ignored'] or include_ignored or group=='ignored'):
-            r.update(group=g,lifecycle=life,category=category(r['hz'],r['bandwidth'] or 0),allocation=allocation(r['hz']),recognition=rec,type=signal_type(rec))
+            r.update(group=g,custom_groups=custom,lifecycle=life,category=category(r['hz'],r['bandwidth'] or 0),allocation=allocation(r['hz']),recognition=rec,type=signal_type(rec))
             selected.append(r)
     return {'groups':counts,'items':selected[offset:offset+500],'total':len(selected),'offset':offset}
+
+def import_ranges(items):
+    if not isinstance(items,list) or not 1<=len(items)<=80: raise ValueError('Provide 1–80 range objects per import')
+    clean=[]
+    for x in items:
+        if not isinstance(x,dict): raise ValueError('Each range must be an object')
+        lo=float(x['start_mhz']);hi=float(x['end_mhz']);name=str(x['name']).strip();source=str(x.get('source','User supplied')).strip()
+        if not math.isfinite(lo) or not math.isfinite(hi) or not 24<=lo<=hi<=1750 or not 1<=len(name)<=60 or len(source)>120: raise ValueError('Invalid custom range')
+        clean.append((round(lo*1e6),round(hi*1e6),name,source))
+    with connect() as c:
+        if c.execute('SELECT count(*) FROM custom_ranges').fetchone()[0]+len(clean)>500: raise ValueError('Maximum 500 custom ranges')
+        c.executemany('INSERT INTO custom_ranges(lo,hi,name,source) VALUES(?,?,?,?)',clean)
+    return len(clean)
+
+def band_profile(params):
+    return json.dumps([params.get('antenna',''),bool(params.get('lna')),float(params['gain']),float(params['threshold']),int(params['bin']),bool(params.get('auto_threshold'))],separators=(',',':'))
+
+def learned_band(params,a,b):
+    result=rows('SELECT gain,threshold FROM learned_bands WHERE profile=? AND lo=? AND hi=?',(band_profile(params),round(a*1e6),round(b*1e6)))
+    return result[0] if result else None
+
+def remember_band(params,a,b,gain,threshold):
+    with connect() as c:c.execute('INSERT INTO learned_bands VALUES(?,?,?,?,?,?) ON CONFLICT(profile,lo,hi) DO UPDATE SET gain=excluded.gain,threshold=excluded.threshold,seen=excluded.seen',(band_profile(params),round(a*1e6),round(b*1e6),gain,threshold,now()))
 
 def activity_profile(hz):
     cutoff=(datetime.now(timezone.utc)-timedelta(days=7)).isoformat(timespec='seconds')
@@ -227,6 +258,30 @@ def daily_backup_worker():
         except (OSError,sqlite3.Error,RuntimeError): pass
         time.sleep(3600)
 
+def offset_probe(hz,bw,gain):
+    if not 24000000<=hz<=1750000000 or gain not in GAIN_STEPS or not 0<=bw<=2000000: raise ValueError('Invalid probe settings')
+    with LOCK:
+        if scheduler.enabled or updater.pending() or state['mode']!='idle': raise ValueError('Disable autonomous operation and stop receiver before offset comparison')
+        STOP.clear();state.update(mode='analysing',message='Comparing RF captures at different tuner offsets',error=None)
+    try:
+        offsets=[o for o in (-250000,250000,-320000,320000) if 24000000<=hz+o<=1750000000][:2]
+        captures=[]
+        for offset in offsets:
+            r=capture_recognition(hz,bw,gain,persist=False,offset=offset)
+            if r is None: raise ValueError('Capture stopped')
+            captures.append({'offset':offset,'snr':r['relative_snr'],'clip':r['clip_percent'],'label':r['label']})
+        result=probe_result(captures)
+        with connect() as c:c.execute('INSERT INTO interference_tests VALUES(?,?,?) ON CONFLICT(hz) DO UPDATE SET seen=excluded.seen,result=excluded.result',(hz,now(),json.dumps(result)))
+        return result
+    finally:
+        with LOCK:state.update(mode='idle',message='Receiver ready')
+
+def probe_result(captures):
+    if len(captures)<2 or any(x['clip']>=.5 for x in captures): conclusion='Inconclusive / overload'
+    elif min(x['snr'] for x in captures)>=8 and abs(captures[0]['snr']-captures[1]['snr'])<=6: conclusion='RF candidate persists across tuner offsets'
+    else: conclusion='Inconsistent capture — transient or tuner artefact possible'
+    return {'captures':captures,'conclusion':conclusion,'note':'Sequential measurements cannot distinguish intermittent activity from an artefact with certainty.'}
+
 def interference_hints(hz,rec):
     hints=[]
     if rec and (rec.get('overloaded') or rec.get('clip_percent',0)>=.5):
@@ -270,15 +325,15 @@ def signal_details(hz):
     if hint['kind']!='unknown': label=hint['service']
     prefs=rows('SELECT gain,mode FROM signal_preferences WHERE hz=?',(hz,))
     queue=rows('SELECT attempts,next_try,outcome FROM analysis_queue WHERE hz=?',(hz,))
-    return {'hz':hz,'record':record,'observations':obs,'checks':checks,'category':label,'audio_modes':modes,'recognition':recognition_for(hz),'allocation':hint,'preferences':prefs[0] if prefs else None,'analysis_queue':queue[0] if queue else None,'group':database_group(hz,recognition_for(hz)),'activity':activity_profile(hz),'changes':rows('SELECT seen,previous,current FROM signal_changes WHERE hz=? ORDER BY id DESC LIMIT 10',(hz,)),'rds':next(iter(rows('SELECT ps,pi,seen FROM station_rds WHERE hz=?',(hz,))),None),'rds_available':bool(shutil.which('redsea')),'interference_hints':interference_hints(hz,recognition_for(hz))}
+    return {'hz':hz,'record':record,'observations':obs,'checks':checks,'category':label,'audio_modes':modes,'recognition':recognition_for(hz),'allocation':hint,'preferences':prefs[0] if prefs else None,'analysis_queue':queue[0] if queue else None,'group':database_group(hz,recognition_for(hz)),'activity':activity_profile(hz),'changes':rows('SELECT seen,previous,current FROM signal_changes WHERE hz=? ORDER BY id DESC LIMIT 10',(hz,)),'rds':next(iter(rows('SELECT ps,pi,seen FROM station_rds WHERE hz=?',(hz,))),None),'rds_available':bool(shutil.which('redsea')),'interference_hints':interference_hints(hz,recognition_for(hz)),'offset_test':next(iter(rows('SELECT seen,result FROM interference_tests WHERE hz=?',(hz,))),None),'custom_ranges':rows('SELECT name,source FROM custom_ranges WHERE lo<=? AND hi>=? ORDER BY hi-lo',(hz,hz))}
 
 def recognition_for(hz):
     saved=rows('SELECT seen,result FROM recognitions WHERE hz=?',(hz,))
     return dict(json.loads(saved[0]['result']),seen=saved[0]['seen']) if saved else None
 
-def capture_recognition(hz,bw,gain,persist=True):
+def capture_recognition(hz,bw,gain,persist=True,offset=None):
     global proc
-    center=hz+250000 if hz<=1749750000 else hz-250000
+    center=hz+offset if offset is not None else hz+250000 if hz<=1749750000 else hz-250000
     with tempfile.TemporaryFile() as iq, open(DATA/'receiver.log','a') as log:
         with LOCK:
             if STOP.is_set(): return None
@@ -310,7 +365,7 @@ def save_recognition(hz,result):
 
 def manual_recognition(hz,bw,gain,lna=False):
     with LOCK:
-        if updater.pending() or state['mode']!='idle': raise ValueError('Receiver busy; stop the scan, listening or radar first')
+        if scheduler.enabled or updater.pending() or state['mode']!='idle': raise ValueError('Receiver busy or autonomous operation enabled')
         STOP.clear(); state.update(mode='analysing',message=f'Analysing {hz/1e6:.3f} MHz',error=None)
     try:
         trials=[]
@@ -412,7 +467,7 @@ def manual_rds(hz,gain):
     if not 88e6<=hz<108e6 or gain not in GAIN_STEPS: raise ValueError('Choose an FM broadcast frequency and supported gain')
     if not shutil.which('redsea'): raise ValueError('Optional redsea decoder not installed')
     with LOCK:
-        if updater.pending() or state['mode']!='idle': raise ValueError('Receiver busy')
+        if scheduler.enabled or updater.pending() or state['mode']!='idle': raise ValueError('Receiver busy or autonomous operation enabled')
         STOP.clear();state.update(mode='analysing',message='Decoding public FM station RDS',error=None)
     try: return capture_rds(hz,gain)
     finally:
@@ -609,7 +664,9 @@ def smart_worker(sid,params):
             cycle+=1
             for i,(a,b) in (priority_plan(plan) if params.get('priorities') else enumerate(plan)):
                 if expired(): break
-                band=dict(params,start=a,end=b,gain=band_gains.get(i,bounded_gain(params['gain'],params.get('lna',False)) if params.get('adaptive') else params['gain']))
+                learned=learned_band(params,a,b) if params.get('learn') and params.get('adaptive') else None
+                initial=bounded_gain(min(params['gain'],learned['gain']) if learned else params['gain'],params.get('lna',False)) if params.get('adaptive') else params['gain']
+                band=dict(params,start=a,end=b,gain=band_gains.get(i,initial),threshold=learned['threshold'] if learned and params.get('auto_threshold') else params['threshold'])
                 with LOCK: state.update(message=f'Discovery · band {i+1}/{len(plan)}',band=[a,b],cycle=cycle,phase='sweep',active_gain=band['gain'])
                 sweep=[]
                 for attempt in range(3 if params.get('recover') else 1):
@@ -622,6 +679,7 @@ def smart_worker(sid,params):
                         with LOCK: state.update(message='Receiver retry · '+str(attempt+1)+'/2')
                         if STOP.wait(3): break
                 if not sweep: break
+                if params.get('auto_threshold'): band['threshold']=adaptive_threshold(sweep,params['threshold'])
                 new=commit_sweep(sweep,sid,band)
                 # Limit analysis overhead and revisit previously detected signals in later cycles.
                 with LOCK: peaks=list(latest.get('peaks',[]))
@@ -639,7 +697,7 @@ def smart_worker(sid,params):
                     with LOCK: state.update(message=f'Checking {f:.3f} MHz',phase='verify',band=[lo,hi])
                     detail=capture_band(dict(band,start=lo,end=hi,bin=5,interval=min(5,params['interval'])),deadline)
                     if not detail: break
-                    _,peaks2=analyze(detail,params['threshold'],False,True)
+                    _,peaks2=analyze(detail,band['threshold'],False,True)
                     tol=max(10000,min(100000,candidate['bandwidth']//2+params['bin']*1000))
                     matches=[p for p in peaks2 if abs(p[0]-hz)<=tol]
                     with connect() as c: c.execute('INSERT INTO checks(session_id,hz,seen,detected,snr) VALUES(?,?,?,?,?)',(sid,hz,now(),int(bool(matches)),max((p[2] for p in matches),default=None)))
@@ -671,6 +729,7 @@ def smart_worker(sid,params):
                         except (RuntimeError,ValueError,OSError,subprocess.TimeoutExpired) as e:
                             queue_result(hz,'retry',attempts)
                             with open(DATA/'receiver.log','a') as log: log.write(f'Queued analysis skipped: {e}\n')
+                if params.get('learn') and params.get('adaptive'): remember_band(params,a,b,band_gains.get(i,band['gain']),band['threshold'])
             if cycle%10==0:
                 rotate_log()
                 with connect() as c: c.execute('PRAGMA optimize')
@@ -683,7 +742,7 @@ def smart_worker(sid,params):
         with connect() as c: c.execute('UPDATE sessions SET ended=?,status=? WHERE id=?',(now(),status,sid))
         with LOCK: state.update(mode='idle',message='Scan '+status,error=error,phase=None,band=None)
 
-def start_scan(body):
+def start_scan(body,scheduled=False):
     global latest
     params={k:float(body.get(k,d)) for k,d in [('start',88),('end',108),('gain',29.7),('threshold',6),('interval',5),('duration',60),('bin',25)]}
     if not all(math.isfinite(v) for v in params.values()): raise ValueError('Invalid scan settings')
@@ -695,12 +754,12 @@ def start_scan(body):
     params['strategy']=str(body.get('strategy','automatic'))
     if params['strategy'] not in ('automatic','discovery','investigation','monitor'): raise ValueError('Invalid smart strategy')
     if not params['smart']: params['strategy']='automatic'
-    for key in ('recover','resume','rds','priorities'): params[key]=str(body.get(key,'false')).lower() in ('true','1','on')
+    for key in ('recover','resume','rds','priorities','learn','auto_threshold'): params[key]=str(body.get(key,'false')).lower() in ('true','1','on')
     params['antenna']=str(body.get('antenna','')).strip()[:80]
     params['cb']=26.95<=params['start']<params['end']<=28.01 and params['bin']<=2 and not params['smart']
     if not (24<=params['start']<params['end']<=1750 and .1<=params['end']-params['start']<=(1726 if params['smart'] else 100) and 0<=params['gain']<=49.6 and 3<=params['threshold']<=30 and 2<=params['interval']<=60 and 0<=params['duration']<=1440 and 1<=params['bin']<=100): raise ValueError('Check settings: 24–1750 MHz, span 0.1–100 MHz (or full range in smart mode), duration 0–1440 min, gain 0–49.6 dB, threshold 3–30 dB')
     with LOCK:
-        if updater.pending() or state['mode']!='idle': raise ValueError('Receiver busy; stop current operation first')
+        if (scheduler.enabled and not scheduled) or updater.pending() or state['mode']!='idle': raise ValueError('Receiver busy or autonomous operation enabled')
         STOP.clear(); latest={'points':[],'time':None}; rotate_log()
         with connect() as c: sid=c.execute('INSERT INTO sessions(started,status,params) VALUES(?,?,?)',(now(),'running',json.dumps(params))).lastrowid
         state.update(mode='scanning',session=sid,message='Scanning',sweep=0,started=time.time(),params=params,error=None,phase=None,band=None,cycle=0)
@@ -722,13 +781,38 @@ def health():
     d=shutil.disk_usage(DATA)
     return {'temp':temp,'memory':round(100*(1-mem['MemAvailable']/mem['MemTotal']),1),'disk':round(100*d.used/d.total,1),'free_gb':round(d.free/1e9,1),'load':round(os.getloadavg()[0],2)}
 
+def health_history():
+    return rows('SELECT * FROM system_samples ORDER BY seen DESC LIMIT 288')
+
+def health_worker():
+    previous=None
+    while True:
+        try:
+            h=health(); devices=usb_inventory();present=sum(1 for d in devices if d['kind']=='RTL-SDR candidate')
+            with connect() as c:
+                c.execute('INSERT OR REPLACE INTO system_samples VALUES(?,?,?,?,?,?)',(now(),h['temp'],h['memory'],h['free_gb'],h['load'],present))
+                c.execute("DELETE FROM system_samples WHERE seen<?",((datetime.now(timezone.utc)-timedelta(days=7)).isoformat(timespec='seconds'),))
+            if previous is not None and previous>present: receiver_event('usb_disconnect_detected')
+            previous=present
+        except (OSError,sqlite3.Error,ValueError): pass
+        time.sleep(300)
+
+def scheduler_start_scan(p):
+    start_scan(dict(p,smart=True,duration=0,resume=False,recover=True),scheduled=True)
+
+def scheduler_stop(mode):
+    if mode=='scanning': stop_scan()
+    elif mode=='radar': radar.request_stop()
+
+scheduler=Scheduler(DATA/'autonomous.json',LOCK,state,updater.pending,scheduler_start_scan,radar.start,scheduler_stop)
+
 def get_status():
     with LOCK: result=dict(state)
     with connect() as c:
         result['total']=c.execute('SELECT count(*) FROM signals').fetchone()[0]
         result['hits']=c.execute('SELECT count(*) FROM observations').fetchone()[0]
         result['session_hits']=c.execute('SELECT count(DISTINCT signal_id) FROM observations WHERE session_id=?',(result['session'],)).fetchone()[0]
-    result['analysis_queue']=queue_counts(); result['health']=health(); result['version']='0.6.0'; return result
+    result['analysis_queue']=queue_counts(); result['health']=health(); result['version']='0.6.1'; return result
 
 def rows(q,args=()):
     with connect() as c: return [dict(x) for x in c.execute(q,args).fetchall()]
@@ -761,7 +845,7 @@ class Handler(BaseHTTPRequestHandler):
         u=urlparse(self.path); p=u.path; q=parse_qs(u.query)
         if p=='/api/update/status': return self.reply(updater.status())
         if p=='/api/update/check':
-            try: return self.reply(updater.release('0.6.0'))
+            try: return self.reply(updater.release('0.6.1'))
             except Exception as e: return self.reply({'error':'GitHub release check failed: '+str(e)},503)
         if p=='/api/radar': return self.reply(radar.status())
         if p=='/api/radar/lookup':
@@ -772,6 +856,10 @@ class Handler(BaseHTTPRequestHandler):
             try: return self.reply(radar.saved_trail(q.get('hex',[''])[0]))
             except ValueError as e: return self.reply({'error':str(e)},400)
         if p=='/api/radar/daily': return self.reply(radar.daily())
+        if p=='/api/radar/coverage': return self.reply(radar.coverage())
+        if p=='/api/autonomous': return self.reply(scheduler.status())
+        if p=='/api/system/history': return self.reply({'samples':health_history(),'devices':usb_inventory(),'uptime':float(Path('/proc/uptime').read_text().split()[0]),'learned':rows('SELECT count(*) AS n FROM learned_bands')[0]['n']})
+        if p=='/api/custom-ranges': return self.reply(rows('SELECT * FROM custom_ranges ORDER BY lo,hi,id'))
         if p=='/api/intelligence':
             try: return self.reply(intel_report(int(q.get('hours',['24'])[0])))
             except ValueError as e: return self.reply({'error':str(e)},400)
@@ -846,14 +934,26 @@ class Handler(BaseHTTPRequestHandler):
             body=json.loads(self.rfile.read(length) or b'{}'); p=urlparse(self.path).path
             if p=='/api/update/install':
                 with LOCK:
+                    if scheduler.enabled: raise ValueError('Disable autonomous operation before updating')
                     if state['mode']!='idle': raise ValueError('Stop scanning, listening or radar first')
                     if not Path('/etc/systemd/system/signalhunter-update.path').is_file(): raise ValueError('Update service is not installed; run setup-updater.sh')
-                    updater.queue(str(body['version']),'0.6.0')
+                    updater.queue(str(body['version']),'0.6.1')
                 return self.reply({'ok':True},202)
             if updater.pending(): return self.reply({'error':'Software update in progress'},409)
+            if p=='/api/autonomous/config': return self.reply(scheduler.configure(body))
+            if p=='/api/autonomous/stop': return self.reply(scheduler.disable())
+            if p in ('/api/scan/stop','/api/radar/stop') and scheduler.enabled: scheduler.disable()
+            if p in ('/api/radar/start','/api/scan/start','/api/live/start','/api/signal/analyse','/api/signal/rds','/api/signal/probe') and scheduler.enabled: raise ValueError('Disable autonomous operation first')
+            if p=='/api/custom-ranges/import': return self.reply({'imported':import_ranges(body['ranges'])})
+            if p=='/api/custom-ranges/delete':
+                with connect() as c: c.execute('DELETE FROM custom_ranges WHERE id=?',(int(body['id']),))
+                return self.reply({'ok':True})
+            if p=='/api/signal/probe':
+                try: return self.reply(offset_probe(int(body['hz']),int(body.get('bandwidth',25000)),float(body['gain'])))
+                except (OSError,RuntimeError,subprocess.TimeoutExpired) as e: return self.reply({'error':str(e)},503)
             if p=='/api/radar/start':
                 with LOCK:
-                    if updater.pending(): raise ValueError('Software update in progress')
+                    if scheduler.enabled or updater.pending(): raise ValueError('Disable autonomous operation or finish update first')
                     radar.start(body)
             elif p=='/api/radar/stop': radar.request_stop()
             elif p=='/api/radar/location': radar.save_location(body)
@@ -867,7 +967,7 @@ class Handler(BaseHTTPRequestHandler):
                 hz=int(body['hz']); gain=float(body.get('gain',29.7))
                 if not 24_000_000<=hz<=1_750_000_000 or not 0<=gain<=49.6: raise ValueError('Invalid live settings')
                 with LOCK:
-                    if updater.pending(): raise ValueError('Software update in progress')
+                    if scheduler.enabled or updater.pending(): raise ValueError('Disable autonomous operation or finish update first')
                     return self.reply({'token':live.start(hz,gain)})
             elif p=='/api/live/audio':
                 with LOCK:
@@ -911,7 +1011,7 @@ class Handler(BaseHTTPRequestHandler):
         sample_rate={'wbfm':'200k','fm':'24k','am':'24k','usb':'12k','lsb':'12k'}[mode]
         out_rate={'wbfm':'48k','fm':'24k','am':'24k','usb':'12k','lsb':'12k'}[mode]
         with LOCK:
-            if updater.pending() or state['mode']!='idle': return self.reply({'error':'Receiver busy or update in progress'},409)
+            if scheduler.enabled or updater.pending() or state['mode']!='idle': return self.reply({'error':'Receiver busy, autonomous operation enabled, or update in progress'},409)
             audio_stop.clear(); state.update(mode='listening',message=f'Listening to {f:.3f} MHz',error=None)
         a=b=None
         try:
@@ -943,7 +1043,9 @@ if __name__=='__main__':
     if previous:
         try:
             p=json.loads(previous['params'])
-            if p.get('resume') and p.get('smart') and p.get('duration')==0 and not updater.pending(): start_scan(p)
+            if not scheduler.enabled and p.get('resume') and p.get('smart') and p.get('duration')==0 and not updater.pending(): start_scan(p)
         except (ValueError,OSError,TypeError): pass
     threading.Thread(target=daily_backup_worker,daemon=True).start()
+    threading.Thread(target=scheduler.run,daemon=True).start()
+    threading.Thread(target=health_worker,daemon=True).start()
     ThreadingHTTPServer(('0.0.0.0',int(os.environ.get('PORT','8080'))),Handler).serve_forever()

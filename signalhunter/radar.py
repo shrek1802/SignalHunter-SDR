@@ -226,6 +226,11 @@ class Radar:
             pts=c.execute('SELECT lat,lon,altitude,seen,speed FROM aircraft_points WHERE hex=? AND session=? ORDER BY seen DESC LIMIT 2000',(hexcode,session[0])).fetchall()
             # Split after long reception gaps; do not draw an invented connection.
             return {'hex':hexcode,'points':list(reversed(pts))}
+    def coverage(self):
+        # Aggregate locally received positions into coarse 0.25 degree cells.
+        with sqlite3.connect(self.db,timeout=10) as c:
+            c.row_factory=sqlite3.Row
+            return [dict(r) for r in c.execute("""SELECT (cast(lat*4 AS integer)-(lat*4<cast(lat*4 AS integer)))/4.0 AS lat,(cast(lon*4 AS integer)-(lon*4<cast(lon*4 AS integer)))/4.0 AS lon,count(*) AS points,count(DISTINCT hex) AS aircraft FROM aircraft_points WHERE seen>=? GROUP BY 1,2 ORDER BY points DESC LIMIT 2500""",(int(time.time())-7*86400,))]
     def daily(self):
         with sqlite3.connect(self.db,timeout=10) as c:
             c.row_factory=sqlite3.Row

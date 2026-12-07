@@ -30,6 +30,7 @@ jobs:
           cd signalhunter
           python3 -m unittest discover -s tests -q
           node --check web/app.js
+          node --check web/radar.js
           node tests/test_map_lifecycle.cjs
       - name: Package tracked source only
         shell: bash

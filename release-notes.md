@@ -1,9 +1,10 @@
-## V0.6.0 — Intelligence reporting and reception history
+## V0.6.1 — Autonomous operation
 
-- 24-hour / seven-day intelligence reports with category and frequency-band activity, strongest observations, analysis outcomes and JSON export.
-- Saved antenna setup names and relative sweep-bin level comparisons by band and gain.
-- Conservative waveform candidates (OOK/ASK, FM/FSK/phase modulation) and overload evidence.
-- Persistent local aircraft position samples, latest-session trail view and replay, distance rings and daily statistics.
-- Automatic daily and manual SQLite snapshots with integrity checks, seven retained and full database download.
+- Persistent opt-in discovery/radar schedule on a single receiver, manual stop disables schedule.
+- Learned per-antenna band gain and optional bounded adaptive threshold.
+- Custom overlapping frequency range categories with JSON import/removal, no change to reception permissions.
+- Manual tuner-offset comparison with saved evidence, no automatic interference deletion.
+- Five-minute system health history, USB device identification and uptime.
+- Seven-day coarse aircraft reception coverage overlay.
 
-Existing observations and layout retained. New event and position telemetry begins with this version. Relative power is not calibrated noise power. No new dependencies. Protocol decoding, advanced interference confirmation, full coverage heatmap, database restore/import and retention settings remain future work. Hardware and browser validation required.
+No new dependencies. Hardware operation and browser layout require real-device validation. HackRF support is enumeration only; simultaneous receivers, advanced protocol decoding and automatic NAS/restore workflows remain future work.
