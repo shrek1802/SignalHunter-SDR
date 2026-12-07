@@ -47,7 +47,7 @@ function renderReception(d){
   else if(d.rate>0||has){status='DECODING';hint='Valid aircraft reception detected. Aircraft without a decoded position will not appear on the map.'}
   else if(!d.reception){status='WAITING FOR STATS';hint='Decoder statistics not available yet or stale. Aircraft message rate is updated independently.'}
   else if(count>0){status='INPUT ACTIVE';hint=r.preambles>0?'SDR samples and candidate Mode-S pulses received, but no current decoded messages. Pulses can be interference.':'SDR samples are being processed; no current valid aircraft messages. Try lower gain with an external LNA or check the antenna.'}
-  else if(count===0){status='NO SAMPLES REPORTED';hint='Decoder has reported zero processed samples. Check the SDR connection and decoder log.'}
+  else if(count===0){status='NO SAMPLES REPORTED';hint='Decoder reported zero processed samples. Check USB connection and radar log. In System health, try Reconnect SDR before restarting radar.'}
   else {status='STATS AVAILABLE';hint='Decoder did not report an input sample count.'}
   if(finite(d.reception_age)&&d.reception)hint+=' Statistics updated '+Math.round(d.reception_age)+' seconds ago.';
  }

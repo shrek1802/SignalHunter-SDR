@@ -29,6 +29,7 @@ def spectral_evidence(z,half,rate,ratio,clip):
     weights=np.maximum(power-1.5*floor,0)
     total=float(weights.sum())
     result={'resolution_hz':round(rate/n,1),'analysis_span_hz':round(2*half),
+            'guard_dbfs_per_bin':round(float(10*np.log10(max(floor/(128**2*float(np.sum(w*w))*n),1e-20))),1),
             'spectrum_db':[round(float(10*np.log10(max(float(np.mean(chunk))/floor,1e-9))),1) for chunk in np.array_split(power,min(128,len(power)))],
             'occupied_hz':None,'centroid_offset_hz':None,'centroid_spread_hz':None,
             'edge_limited':False,'quality':'Weak / uncertain'}

@@ -1,8 +1,8 @@
-## V0.6.4 — UK frequency reference and spectral diagnostics
+## V0.6.5 — System recovery and antenna testing
 
-- Curated public UK spectrum reference using Ofcom UKFAT 2026, mobile spectrum information and selected RSGB calling frequencies, with source links and lookup.
-- Additional automatic database categories, retroactively displayed without rewriting discoveries.
-- Regular spectral comb detection from plotted samples, sweep-row pitch comparison, nearby candidate clusters and saved pattern events.
-- No automatic deletion or merging; allocation and pattern matches are not transmitter identification. No changes to authorised audio permissions.
+- Restart SignalHunter and reboot the Pi through fixed, opt-in systemd permissions; no shutdown. One-time setup: `python3 ~/signalhunter/app/power_setup.py` on the Pi after updating.
+- Software SDR reconnect and sample test; opt-in USB reappearance recovery for continuous scans/radar; optional continuous-scan/schedule resume and browser reconnection.
+- Dipole kit tuning calculator, two-pass four-gain tests, relative noise-floor evidence, saved results and guided physical amplifier comparisons.
+- Save running radar reception measurements for named antenna configurations.
 
-Reference is selected, not a full regulatory or licence-holder database. No new dependencies. Physical receiver and browser validation still required.
+No new dependencies. Reconnect is not a hardware USB power cycle. Physical device, permissions and browser testing still required. Results are relative and not calibrated antenna gain or noise figure.

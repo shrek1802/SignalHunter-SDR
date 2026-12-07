@@ -8,6 +8,7 @@ from live import Live
 import updater
 from recognition import classify, RATE, signal_type, select_gain, repeatability
 from mystery import read_samples
+from antenna_test import test_summary, dipole_length
 from spectrum_patterns import scan_patterns
 from uk_reference import reference_matches, calling_matches, library
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -20,6 +21,9 @@ DB=DATA/'signals.db'; CONFIG=DATA/'config.json'
 if not CONFIG.exists():
     CONFIG.write_text(json.dumps({'username':'admin','password':secrets.token_urlsafe(12)})); CONFIG.chmod(0o600)
 AUTH=json.loads(CONFIG.read_text()); LOCK=threading.RLock(); STOP=threading.Event()
+POWER=threading.Event(); INSTANCE=secrets.token_hex(12)
+RECOVERY={'enabled':False,'pending':None,'generation':0,'message':'Automatic USB recovery disabled'}
+def operation_pending(): return POWER.is_set() or updater.pending()
 state={'mode':'idle','session':None,'message':'Receiver ready','sweep':0,'started':None,'params':{},'error':None}; latest={'points':[],'time':None}; proc=None; audio_proc=None; audio_stop=threading.Event()
 
 def now(): return datetime.now(timezone.utc).isoformat(timespec='seconds')
@@ -62,7 +66,9 @@ with connect() as c:
     CREATE TABLE IF NOT EXISTS notebook(hz INTEGER PRIMARY KEY,seen TEXT NOT NULL,notes TEXT NOT NULL,source TEXT NOT NULL,confidence TEXT NOT NULL,star INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS authorised_profiles(hz INTEGER PRIMARY KEY,mode TEXT NOT NULL,purpose TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS sweep_patterns(id INTEGER PRIMARY KEY,session_id INTEGER,seen TEXT NOT NULL,result TEXT NOT NULL);
-    CREATE INDEX IF NOT EXISTS sweep_patterns_seen ON sweep_patterns(seen);''')
+    CREATE INDEX IF NOT EXISTS sweep_patterns_seen ON sweep_patterns(seen);
+    CREATE TABLE IF NOT EXISTS antenna_tests(id INTEGER PRIMARY KEY,seen TEXT NOT NULL,hz INTEGER NOT NULL,bandwidth INTEGER NOT NULL,setup TEXT NOT NULL,lna INTEGER NOT NULL,result TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS radar_tests(id INTEGER PRIMARY KEY,seen TEXT NOT NULL,setup TEXT NOT NULL,gain TEXT NOT NULL,seconds INTEGER NOT NULL,result TEXT NOT NULL);''')
     if 'ignored' not in {r[1] for r in c.execute('PRAGMA table_info(signals)')}:
         c.execute('ALTER TABLE signals ADD COLUMN ignored INTEGER NOT NULL DEFAULT 0')
 
@@ -276,7 +282,7 @@ def daily_backup_worker():
 def offset_probe(hz,bw,gain):
     if not 24000000<=hz<=1750000000 or gain not in GAIN_STEPS or not 0<=bw<=2000000: raise ValueError('Invalid probe settings')
     with LOCK:
-        if scheduler.enabled or updater.pending() or state['mode']!='idle': raise ValueError('Disable autonomous operation and stop receiver before offset comparison')
+        if scheduler.enabled or operation_pending() or state['mode']!='idle': raise ValueError('Disable autonomous operation and stop receiver before offset comparison')
         STOP.clear();state.update(mode='analysing',message='Comparing RF captures at different tuner offsets',error=None)
     try:
         offsets=[o for o in (-250000,250000,-320000,320000) if 24000000<=hz+o<=1750000000][:2]
@@ -362,7 +368,7 @@ def mystery_capture(hz,bw,gain,seconds):
 
 def manual_mystery(hz,bw,gain,seconds):
     with LOCK:
-        if scheduler.enabled or updater.pending() or state['mode']!='idle':raise ValueError('Stop receiver and disable schedule first')
+        if scheduler.enabled or operation_pending() or state['mode']!='idle':raise ValueError('Stop receiver and disable schedule first')
         STOP.clear();state.update(mode='analysing',message='Investigating coarse RF energy',error=None)
     try:return mystery_capture(hz,bw,gain,seconds)
     finally:
@@ -394,7 +400,7 @@ def save_notebook(body):
 
 def resume_last_scan():
     with LOCK:
-        if scheduler.enabled or updater.pending() or state['mode']!='idle':raise ValueError('Disable schedule and stop receiver first')
+        if scheduler.enabled or operation_pending() or state['mode']!='idle':raise ValueError('Disable schedule and stop receiver first')
         s=rows("SELECT params FROM sessions ORDER BY id DESC LIMIT 1")
         if not s:raise ValueError('No previous scan configuration')
         start_scan(json.loads(s[0]['params']))
@@ -473,7 +479,7 @@ def repeat_analysis(hz,bw,result,gain,extra=2,deadline=None):
 
 def manual_recognition(hz,bw,gain,lna=False,deep=False):
     with LOCK:
-        if scheduler.enabled or updater.pending() or state['mode']!='idle': raise ValueError('Receiver busy or autonomous operation enabled')
+        if scheduler.enabled or operation_pending() or state['mode']!='idle': raise ValueError('Receiver busy or autonomous operation enabled')
         STOP.clear(); state.update(mode='analysing',message=f'Analysing {hz/1e6:.3f} MHz',error=None)
     try:
         trials=[]
@@ -577,7 +583,7 @@ def manual_rds(hz,gain):
     if not 88e6<=hz<108e6 or gain not in GAIN_STEPS: raise ValueError('Choose an FM broadcast frequency and supported gain')
     if not shutil.which('redsea'): raise ValueError('Optional redsea decoder not installed')
     with LOCK:
-        if scheduler.enabled or updater.pending() or state['mode']!='idle': raise ValueError('Receiver busy or autonomous operation enabled')
+        if scheduler.enabled or operation_pending() or state['mode']!='idle': raise ValueError('Receiver busy or autonomous operation enabled')
         STOP.clear();state.update(mode='analysing',message='Decoding public FM station RDS',error=None)
     try: return capture_rds(hz,gain)
     finally:
@@ -592,7 +598,7 @@ def diagnostics():
 
 def maintain():
     with LOCK:
-        if state['mode']!='idle' or updater.pending(): raise ValueError('Stop receiver before maintenance')
+        if state['mode']!='idle' or operation_pending(): raise ValueError('Stop receiver before maintenance')
         with connect() as c: c.execute('PRAGMA optimize');c.execute('PRAGMA wal_checkpoint(PASSIVE)')
         rotate_log()
     return diagnostics()
@@ -891,14 +897,15 @@ def start_scan(body,scheduled=False):
     params['cb']=26.95<=params['start']<params['end']<=28.01 and params['bin']<=2 and not params['smart']
     if not (24<=params['start']<params['end']<=1750 and .1<=params['end']-params['start']<=(1726 if params['smart'] else 100) and 0<=params['gain']<=49.6 and 3<=params['threshold']<=30 and 2<=params['interval']<=60 and 0<=params['duration']<=1440 and 1<=params['bin']<=100): raise ValueError('Check settings: 24–1750 MHz, span 0.1–100 MHz (or full range in smart mode), duration 0–1440 min, gain 0–49.6 dB, threshold 3–30 dB')
     with LOCK:
-        if (scheduler.enabled and not scheduled) or updater.pending() or state['mode']!='idle': raise ValueError('Receiver busy or autonomous operation enabled')
-        STOP.clear(); latest={'points':[],'time':None}; rotate_log()
+        if (scheduler.enabled and not scheduled) or operation_pending() or state['mode']!='idle': raise ValueError('Receiver busy or autonomous operation enabled')
+        clear_recovery();STOP.clear(); latest={'points':[],'time':None}; rotate_log()
         with connect() as c: sid=c.execute('INSERT INTO sessions(started,status,params) VALUES(?,?,?)',(now(),'running',json.dumps(params))).lastrowid
         state.update(mode='scanning',session=sid,message='Scanning',sweep=0,started=time.time(),params=params,error=None,phase=None,band=None,cycle=0)
         threading.Thread(target=smart_worker if params['smart'] else scan_worker,args=(sid,params),daemon=True).start()
 
 def stop_scan():
     with LOCK:
+        clear_recovery()
         if state['mode']=='scanning':
             with connect() as c:
                 p=dict(state['params'],resume=False);c.execute('UPDATE sessions SET params=? WHERE id=?',(json.dumps(p),state['session']))
@@ -912,6 +919,164 @@ def health():
         parts=line.split(); mem[parts[0].rstrip(':')]=int(parts[1])
     d=shutil.disk_usage(DATA)
     return {'temp':temp,'memory':round(100*(1-mem['MemAvailable']/mem['MemTotal']),1),'disk':round(100*d.used/d.total,1),'free_gb':round(d.free/1e9,1),'load':round(os.getloadavg()[0],2)}
+
+def usb_present():
+    return any(x['kind']=='RTL-SDR candidate' for x in usb_inventory())
+
+def clear_recovery():
+    RECOVERY['generation']+=1
+    RECOVERY.update(pending=None,message='Automatic USB recovery ready' if RECOVERY['enabled'] else 'Automatic USB recovery disabled')
+
+def recovery_config(enabled):
+    with LOCK:
+        updater.write(DATA/'usb-recovery.json',{'enabled':enabled})
+        RECOVERY['enabled']=enabled;clear_recovery()
+    return recovery_status()
+
+def recovery_status():
+    with LOCK:return {'enabled':RECOVERY['enabled'],'waiting':RECOVERY['pending'] is not None,'message':RECOVERY['message'],'usb_present':usb_present()}
+
+def receiver_context():
+    if state['mode']=='scanning' and state['params'].get('duration')==0:
+        return {'mode':'scanning','params':dict(state['params']),'session':state['session']}
+    if state['mode']=='radar':return {'mode':'radar','gain':state.get('radar_gain','auto'),'started':state.get('started')}
+    return None
+
+def stop_current():
+    mode=state['mode']
+    if mode in ('scanning','analysing'):STOP.set();safe_stop(proc)
+    elif mode=='radar':radar.request_stop()
+    elif mode=='live-detail':live.stop.set()
+    elif mode=='listening':audio_stop.set();safe_stop(audio_proc)
+
+def restart_context(ctx):
+    if not ctx:return
+    if ctx['mode']=='scanning':start_scan(ctx['params'])
+    elif ctx['mode']=='radar':radar.start({'gain':ctx['gain']})
+
+def usb_recovery_worker():
+    last=None;last_present=None;generation=-1
+    while True:
+        try:
+            present=usb_present()
+            with LOCK:
+                if generation!=RECOVERY['generation']:
+                    last=None;generation=RECOVERY['generation']
+                ctx=receiver_context()
+                if not RECOVERY['enabled'] or scheduler.enabled or operation_pending():
+                    last=None;RECOVERY['pending']=None
+                else:
+                    if last_present is True and not present and (ctx or (last and state.get('error'))):
+                        RECOVERY['pending']={'ctx':ctx or last,'expires':time.monotonic()+300}
+                        RECOVERY['message']='USB receiver disconnected; waiting for reconnection'
+                        receiver_event('usb_disconnect')
+                        stop_current()
+                    pending=RECOVERY['pending']
+                    if pending:
+                        if time.monotonic()>pending['expires']:
+                            RECOVERY.update(pending=None,message='Recovery expired; reconnect manually')
+                        elif present and state['mode']=='idle':
+                            RECOVERY['pending']=None
+                            try:restart_context(pending['ctx']);RECOVERY['message']='Receiver reopened after USB reconnect'
+                            except (ValueError,OSError,RuntimeError) as e:RECOVERY['message']='Recovery failed: '+str(e)
+                    last=ctx if ctx else (last if state.get('error') else None)
+                last_present=present
+        except (OSError,ValueError,sqlite3.Error) as e:RECOVERY['message']=str(e)
+        time.sleep(2)
+
+def wait_idle(seconds=25):
+    until=time.monotonic()+seconds
+    while time.monotonic()<until:
+        with LOCK:
+            if state['mode']=='idle':return True
+        time.sleep(.2)
+    return False
+
+def power_available(action):
+    try:return subprocess.run(['/usr/bin/systemctl','is-active','--quiet','signalhunter-power-'+action+'.path'],timeout=3).returncode==0
+    except (OSError,subprocess.TimeoutExpired):return False
+
+def power_status():
+    return {'restart':power_available('restart'),'reboot':power_available('reboot'),'busy':POWER.is_set(),'instance':INSTANCE,'recovery':recovery_status()}
+
+def power_worker(action,resume,ctx):
+    try:
+        if not wait_idle():raise RuntimeError('Receiver did not stop cleanly; action cancelled')
+        if action=='reconnect':
+            if not usb_present():raise RuntimeError('RTL-SDR not found on USB; check extension cable')
+            # Bounded raw sample read to /dev/null, no audio/content retained.
+            with open(DATA/'receiver.log','a') as log:
+                subprocess.run(['rtl_sdr','-f','100000000','-g','0.9','-s',str(RATE),'-n','32768','/dev/null'],stdout=log,stderr=log,timeout=8,check=True)
+            with LOCK:
+                POWER.clear()
+                if resume:restart_context(ctx)
+                RECOVERY['message']='SDR reopened and sample read succeeded'
+            return
+        # Finish existing receiver writes; SQLite WAL remains crash-safe.
+        with connect() as c:c.execute('PRAGMA wal_checkpoint(PASSIVE)')
+        if resume and ctx and ctx['mode']=='scanning' and not scheduler.enabled:updater.write(DATA/'power-resume.json',ctx['params'])
+        else:(DATA/'power-resume.json').unlink(missing_ok=True)
+        marker=DATA/('power-'+action+'.request')
+        marker.touch(mode=0o600,exist_ok=False)
+        # If systemd refuses the action, unblock the application rather than hanging.
+        time.sleep(45)
+        marker.unlink(missing_ok=True);(DATA/'power-resume.json').unlink(missing_ok=True)
+        RECOVERY['message']='System action did not complete; check systemd journal'
+    except (OSError,ValueError,RuntimeError,sqlite3.Error,subprocess.SubprocessError) as e:
+        RECOVERY['message']='Recovery action failed: '+str(e)
+    finally:POWER.clear()
+
+def request_power(body):
+    action=body.get('action');resume=body.get('resume') is True
+    if action not in ('restart','reboot','reconnect') or body.get('confirmed') is not True:raise ValueError('Confirm a supported system action')
+    if action!='reconnect' and not power_available(action):raise ValueError('Run the one-time power permission setup on the Pi')
+    with LOCK:
+        if operation_pending():raise ValueError('System operation already running')
+        ctx=receiver_context()
+        if action=='reconnect' and scheduler.enabled:raise ValueError('Disable autonomous schedule before reconnecting')
+        POWER.set();clear_recovery()
+        try:
+            if not resume and scheduler.enabled:scheduler.disable()
+            stop_current()
+            RECOVERY['message']='Stopping receiver safely for '+action
+            threading.Thread(target=power_worker,args=(action,resume,ctx),daemon=True).start()
+        except Exception:
+            POWER.clear();raise
+    return {'accepted':True,'instance':INSTANCE}
+
+def run_antenna_test(body):
+    hz=int(body['hz']);bw=int(body.get('bandwidth',25000));setup=str(body.get('setup','')).strip();lna=body.get('lna') is True
+    if not 24000000<=hz<=1750000000 or not 1000<=bw<=190000 or not 1<=len(setup)<=100:raise ValueError('Choose frequency, bandwidth and setup name')
+    with LOCK:
+        if operation_pending() or scheduler.enabled or state['mode']!='idle':raise ValueError('Stop receiver and disable autonomous schedule')
+        STOP.clear();state.update(mode='analysing',message='Antenna gain test',error=None)
+    try:
+        trials=[];gains=(.9,7.7,14.4,29.7) if lna else (.9,14.4,29.7,49.6)
+        for round_no in range(2):
+            for g in gains:
+                with LOCK:state['message']=f'Antenna test · {g} dB · pass {round_no+1}/2'
+                r=capture_recognition(hz,bw,g,persist=False)
+                if r is None or STOP.is_set():raise ValueError('Test cancelled')
+                trials.append((g,r))
+        result=test_summary(trials)
+        with connect() as c:c.execute('INSERT INTO antenna_tests(seen,hz,bandwidth,setup,lna,result) VALUES(?,?,?,?,?,?)',(now(),hz,bw,setup,int(lna),json.dumps(result)))
+        return result
+    finally:
+        with LOCK:state.update(mode='idle',message='Receiver ready')
+
+def antenna_test_list():
+    return [dict(r,result=json.loads(r['result'])) for r in rows('SELECT * FROM antenna_tests ORDER BY id DESC LIMIT 100')]
+
+def record_radar_test(body):
+    setup=str(body.get('setup','')).strip()
+    with LOCK:
+        if state['mode']!='radar' or not 1<=len(setup)<=100:raise ValueError('Start radar and enter a setup name')
+        elapsed=int(time.time()-state['started'])
+        if elapsed<60:raise ValueError('Collect at least one minute of reception first')
+        d=radar.status();gain=state.get('radar_gain','auto')
+        result={'unique':d['unique'],'messages':d['messages'],'range':d['range'],'rate':round(d['messages']/elapsed,2),'reception':d.get('reception')}
+    with connect() as c:c.execute('INSERT INTO radar_tests(seen,setup,gain,seconds,result) VALUES(?,?,?,?,?)',(now(),setup,gain,elapsed,json.dumps(result)))
+    return result
 
 def health_history():
     return rows('SELECT * FROM system_samples ORDER BY seen DESC LIMIT 288')
@@ -936,7 +1101,7 @@ def scheduler_stop(mode):
     if mode=='scanning': stop_scan()
     elif mode=='radar': radar.request_stop()
 
-scheduler=Scheduler(DATA/'autonomous.json',LOCK,state,updater.pending,scheduler_start_scan,radar.start,scheduler_stop)
+scheduler=Scheduler(DATA/'autonomous.json',LOCK,state,operation_pending,scheduler_start_scan,radar.start,scheduler_stop)
 
 def get_status():
     with LOCK: result=dict(state)
@@ -944,7 +1109,7 @@ def get_status():
         result['total']=c.execute('SELECT count(*) FROM signals').fetchone()[0]
         result['hits']=c.execute('SELECT count(*) FROM observations').fetchone()[0]
         result['session_hits']=c.execute('SELECT count(DISTINCT signal_id) FROM observations WHERE session_id=?',(result['session'],)).fetchone()[0]
-    result['analysis_queue']=queue_counts(); result['health']=health(); result['version']='0.6.4'; return result
+    result['analysis_queue']=queue_counts(); result['health']=health(); result['version']='0.6.5'; result['instance']=INSTANCE; return result
 
 def rows(q,args=()):
     with connect() as c: return [dict(x) for x in c.execute(q,args).fetchall()]
@@ -977,9 +1142,12 @@ class Handler(BaseHTTPRequestHandler):
         u=urlparse(self.path); p=u.path; q=parse_qs(u.query)
         if p=='/api/update/status': return self.reply(updater.status())
         if p=='/api/update/check':
-            try: return self.reply(updater.release('0.6.4'))
+            try: return self.reply(updater.release('0.6.5'))
             except Exception as e: return self.reply({'error':'GitHub release check failed: '+str(e)},503)
         if p=='/api/radar': return self.reply(radar.status())
+        if p=='/api/power': return self.reply(power_status())
+        if p=='/api/antenna-tests': return self.reply(antenna_test_list())
+        if p=='/api/radar-tests': return self.reply([dict(r,result=json.loads(r['result'])) for r in rows('SELECT * FROM radar_tests ORDER BY id DESC LIMIT 100')])
         if p=='/api/radar/lookup':
             try: return self.reply(radar.lookup(q.get('hex',[''])[0].lower()))
             except ValueError as e: return self.reply({'error':str(e)},400)
@@ -1075,12 +1243,25 @@ class Handler(BaseHTTPRequestHandler):
             body=json.loads(self.rfile.read(length) or b'{}'); p=urlparse(self.path).path
             if p=='/api/update/install':
                 with LOCK:
+                    if operation_pending():raise ValueError('System action or update already running')
                     if scheduler.enabled: raise ValueError('Disable autonomous operation before updating')
                     if state['mode']!='idle': raise ValueError('Stop scanning, listening or radar first')
                     if not Path('/etc/systemd/system/signalhunter-update.path').is_file(): raise ValueError('Update service is not installed; run setup-updater.sh')
-                    updater.queue(str(body['version']),'0.6.4')
+                    updater.queue(str(body['version']),'0.6.5')
                 return self.reply({'ok':True},202)
-            if updater.pending(): return self.reply({'error':'Software update in progress'},409)
+            if p=='/api/power/action':
+                if self.headers.get('Sec-Fetch-Site')=='cross-site':return self.reply({'error':'Cross-site request refused'},403)
+                return self.reply(request_power(body),202)
+            if operation_pending(): return self.reply({'error':'System action or software update in progress'},409)
+            if p=='/api/usb-recovery':return self.reply(recovery_config(body.get('enabled') is True))
+            if p=='/api/antenna-test':
+                try:return self.reply(run_antenna_test(body))
+                except (OSError,RuntimeError,subprocess.TimeoutExpired) as e:return self.reply({'error':str(e)},503)
+            if p=='/api/antenna-test/stop':
+                with LOCK:
+                    if state['mode']=='analysing' and state['message'].startswith('Antenna'):STOP.set();safe_stop(proc)
+                return self.reply({'ok':True})
+            if p=='/api/radar-test':return self.reply(record_radar_test(body))
             if p=='/api/autonomous/config': return self.reply(scheduler.configure(body))
             if p=='/api/autonomous/stop': return self.reply(scheduler.disable())
             if p in ('/api/scan/stop','/api/radar/stop') and scheduler.enabled: scheduler.disable()
@@ -1113,9 +1294,10 @@ class Handler(BaseHTTPRequestHandler):
                 except (OSError,RuntimeError,subprocess.TimeoutExpired) as e: return self.reply({'error':str(e)},503)
             if p=='/api/radar/start':
                 with LOCK:
-                    if scheduler.enabled or updater.pending(): raise ValueError('Disable autonomous operation or finish update first')
-                    radar.start(body)
-            elif p=='/api/radar/stop': radar.request_stop()
+                    if scheduler.enabled or operation_pending(): raise ValueError('Disable autonomous operation or finish update first')
+                    clear_recovery();radar.start(body)
+            elif p=='/api/radar/stop':
+                with LOCK:clear_recovery();radar.request_stop()
             elif p=='/api/radar/location': radar.save_location(body)
             elif p=='/api/radar/postcode': return self.reply({'location':radar.lookup_postcode(body)})
             elif p=='/api/scan/start': start_scan(body)
@@ -1127,7 +1309,7 @@ class Handler(BaseHTTPRequestHandler):
                 hz=int(body['hz']); gain=float(body.get('gain',29.7))
                 if not 24_000_000<=hz<=1_750_000_000 or not 0<=gain<=49.6: raise ValueError('Invalid live settings')
                 with LOCK:
-                    if scheduler.enabled or updater.pending(): raise ValueError('Disable autonomous operation or finish update first')
+                    if scheduler.enabled or operation_pending(): raise ValueError('Disable autonomous operation or finish update first')
                     return self.reply({'token':live.start(hz,gain)})
             elif p=='/api/live/audio':
                 with LOCK:
@@ -1171,7 +1353,7 @@ class Handler(BaseHTTPRequestHandler):
         sample_rate={'wbfm':'200k','fm':'24k','am':'24k','usb':'12k','lsb':'12k'}[mode]
         out_rate={'wbfm':'48k','fm':'24k','am':'24k','usb':'12k','lsb':'12k'}[mode]
         with LOCK:
-            if scheduler.enabled or updater.pending() or state['mode']!='idle': return self.reply({'error':'Receiver busy, autonomous operation enabled, or update in progress'},409)
+            if scheduler.enabled or operation_pending() or state['mode']!='idle': return self.reply({'error':'Receiver busy, autonomous operation enabled, or update in progress'},409)
             audio_stop.clear(); state.update(mode='listening',message=f'Listening to {f:.3f} MHz',error=None)
         a=b=None
         try:
@@ -1200,12 +1382,18 @@ if __name__=='__main__':
     with connect() as c:
         previous=c.execute("SELECT params FROM sessions WHERE status='running' ORDER BY id DESC LIMIT 1").fetchone()
         c.execute("UPDATE sessions SET status='interrupted',ended=? WHERE status='running'",(now(),))
+    try:
+        RECOVERY['enabled']=updater.read(DATA/'usb-recovery.json',{}).get('enabled') is True;clear_recovery()
+        resume=updater.read(DATA/'power-resume.json');(DATA/'power-resume.json').unlink(missing_ok=True)
+        if resume and not scheduler.enabled and not operation_pending():start_scan(resume);previous=None
+    except (OSError,ValueError,TypeError):pass
     if previous:
         try:
             p=json.loads(previous['params'])
-            if not scheduler.enabled and p.get('resume') and p.get('smart') and p.get('duration')==0 and not updater.pending(): start_scan(p)
+            if not scheduler.enabled and p.get('resume') and p.get('smart') and p.get('duration')==0 and not operation_pending(): start_scan(p)
         except (ValueError,OSError,TypeError): pass
     threading.Thread(target=daily_backup_worker,daemon=True).start()
     threading.Thread(target=scheduler.run,daemon=True).start()
     threading.Thread(target=health_worker,daemon=True).start()
+    threading.Thread(target=usb_recovery_worker,daemon=True).start()
     ThreadingHTTPServer(('0.0.0.0',int(os.environ.get('PORT','8080'))),Handler).serve_forever()

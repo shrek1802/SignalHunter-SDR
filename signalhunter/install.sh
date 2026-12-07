@@ -7,7 +7,7 @@ sudo apt install -y python3 python3-numpy rtl-sdr ffmpeg
 bash prepare-radar.sh
 DEST="$HOME/signalhunter/app"
 mkdir -p "$DEST/web" "$HOME/signalhunter/data"
-install -m 644 server.py radar.py recognition.py updater.py live.py "$DEST/"
+install -m 644 ./*.py "$DEST/"
 install -m 644 web/* "$DEST/web/"
 chmod 700 "$HOME/signalhunter/data"
 # Generate credentials/database before starting the service.

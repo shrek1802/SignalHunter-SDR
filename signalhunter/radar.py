@@ -135,7 +135,7 @@ class Radar:
             if self.state['mode']!='idle': raise ValueError('Receiver busy. Stop scanning or listening first.')
             self.stop.clear(); self.reception=None; self.reception_at=None; self.trails={}; self.unique=set(); self.last_messages=None; self.max_range=None; self.last_store=0; self.saved=set(); self.track_session=str(time.time_ns())
             self.frame={'aircraft':[],'messages':0,'rate':0,'range':None,'unique':0,'updated':None}
-            self.state.update(mode='radar',message='Starting ADS-B receiver',error=None,started=time.time())
+            self.state.update(mode='radar',message='Starting ADS-B receiver',error=None,started=time.time(),radar_gain=gain)
             threading.Thread(target=self.worker,args=(gain,self.location),daemon=True).start()
     def request_stop(self):
         with self.lock:
