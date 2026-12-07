@@ -93,3 +93,7 @@ Opt-in persistent autonomous scheduler alternates continuous smart discovery and
 ## V0.6.2
 
 Averaged windowed spectrum and noise-relative evidence, estimated 99% occupied energy span within the analysis channel (withheld when edge-limited, clipped or weak), energy centroid and variability, coarse envelope activity, and bounded repeat analysis using alternate tuner offsets at the selected gain. No decoding or raw IQ retention. Optional automatic confirmation adds at most one extra capture per band for uncertain but measurable candidates. Manual deep analysis adds up to two captures. Last 30 compact analysis results per signal retained; prior observations are untouched. Measurements are not calibrated RF power and agreement is not proof of transmitter or protocol identity. Existing saved analysis remains readable.
+
+## V0.6.3
+
+Mystery Signal Hunter: manual 10/30/60-second coarse RF power investigations, 10 Hz energy pattern and periodicity estimates, saved interest scores, notebook and bookmarks, synthesised energy-tone playback, and optional smart-scan mystery investigations. No IQ files or recovered audio are stored for this feature. Fast pulses and brief bursts can be missed. Manual spectrum inspection across the supported tuner range, adjustable mode-specific audio bandwidth in the live inspector, exact-frequency public/authorised profiles and return to last saved scan configuration. Gain is selected before starting live capture. Existing single-receiver and authorisation safeguards remain.

@@ -1,8 +1,8 @@
-## V0.6.2 — Signal analysis laboratory
+## V0.6.3 — Mystery Signal Hunter and advanced receiver
 
-- Averaged FFT spectrum and relative floor, estimated occupied energy span and energy centroid, variability and capture quality.
-- Deep manual analysis with repeat measurements at alternate tuner offsets, using the same selected gain.
-- Optional bounded repeat analysis of uncertain, measurable smart-scan candidates; inconsistent measurements remain eligible for retry.
-- Compact analysis history per frequency and new evidence display in the existing signal inspector.
+- Manual extended 10/30/60-second coarse energy investigations with repeating-pattern estimates and optional bounded automatic mystery investigations.
+- Interesting discoveries and daily highlight, bookmarks and personal notebook, energy graphs and synthesised energy-tone playback.
+- Full supported-range manual spectrum inspection, selectable authorised audio modes, mode-specific adjustable live filter bandwidth, gain and squelch, exact-frequency authorised reception profiles.
+- Return to previous scan configuration with a new session.
 
-Estimates are limited to the selected channel. Weak, clipped or edge-limited bandwidth estimates are withheld. No protocol or private message decoding. Existing data and dashboard retained; physical SDR and browser verification still required.
+No recovered message content or raw I/Q is saved by mystery investigations. 10 Hz energy statistics cannot characterise fast radar pulses. Pattern similarity and automatic waveform hints do not prove identity. No new dependencies. Hardware and browser validation still required.

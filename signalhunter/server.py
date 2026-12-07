@@ -7,6 +7,7 @@ from autonomous import Scheduler, usb_inventory, adaptive_threshold
 from live import Live
 import updater
 from recognition import classify, RATE, signal_type, select_gain, repeatability
+from mystery import read_samples
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 from datetime import datetime, timezone, timedelta
@@ -54,7 +55,10 @@ with connect() as c:
     CREATE TABLE IF NOT EXISTS system_samples(seen TEXT PRIMARY KEY,temp REAL,memory REAL,free_gb REAL,load REAL,usb INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS interference_tests(hz INTEGER PRIMARY KEY,seen TEXT NOT NULL,result TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS analysis_history(id INTEGER PRIMARY KEY,hz INTEGER NOT NULL,seen TEXT NOT NULL,result TEXT NOT NULL);
-    CREATE INDEX IF NOT EXISTS analysis_history_hz ON analysis_history(hz,id);''')
+    CREATE INDEX IF NOT EXISTS analysis_history_hz ON analysis_history(hz,id);
+    CREATE TABLE IF NOT EXISTS mysteries(hz INTEGER PRIMARY KEY,seen TEXT NOT NULL,result TEXT NOT NULL,score INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS notebook(hz INTEGER PRIMARY KEY,seen TEXT NOT NULL,notes TEXT NOT NULL,source TEXT NOT NULL,confidence TEXT NOT NULL,star INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS authorised_profiles(hz INTEGER PRIMARY KEY,mode TEXT NOT NULL,purpose TEXT NOT NULL);''')
     if 'ignored' not in {r[1] for r in c.execute('PRAGMA table_info(signals)')}:
         c.execute('ALTER TABLE signals ADD COLUMN ignored INTEGER NOT NULL DEFAULT 0')
 
@@ -307,7 +311,7 @@ def category(hz,bw):
     return 'RF activity — unclassified'
 
 
-def audio_modes(hz):
+def builtin_audio_modes(hz):
     if 88e6 <= hz <= 108e6: return ['wbfm']
     cb=cb_channel(hz)
     if cb: return ['fm'] if cb[0]=='UK' else ['fm','am','usb','lsb']
@@ -315,6 +319,76 @@ def audio_modes(hz):
     if any(lo*1e6 <= hz <= hi*1e6 for lo,hi in [(28,29.7),(50,52),(70,70.5),(144,146),(430,440)]):
         return ['fm','am','usb','lsb']
     return []
+
+def audio_modes(hz):
+    allowed=builtin_audio_modes(hz)
+    extra=rows('SELECT mode FROM authorised_profiles WHERE hz=?',(round(hz),))
+    return list(dict.fromkeys(allowed+[r['mode'] for r in extra]))
+
+def save_authorised_profile(body):
+    hz=int(body['hz']);mode=str(body['mode']);purpose=str(body.get('purpose','')).strip()
+    if not 24000000<=hz<=1750000000 or mode not in ('wbfm','fm','am','usb','lsb') or not 8<=len(purpose)<=150 or body.get('authorised') is not True:raise ValueError('Specify an exact frequency, mode and actual public/authorised reception purpose')
+    with connect() as c:c.execute('INSERT INTO authorised_profiles VALUES(?,?,?) ON CONFLICT(hz) DO UPDATE SET mode=excluded.mode,purpose=excluded.purpose',(hz,mode,purpose))
+
+def mystery_capture(hz,bw,gain,seconds):
+    global proc
+    if not 24000000<=hz<=1750000000 or gain not in GAIN_STEPS or seconds not in (10,30,60) or not 0<=bw<=2000000:raise ValueError('Invalid investigation parameters')
+    center=hz+250000 if hz<=1749750000 else hz-250000
+    with open(DATA/'receiver.log','a') as log:
+        with LOCK:
+            if STOP.is_set():return None
+            p=subprocess.Popen(['rtl_sdr','-f',str(center),'-s',str(RATE),'-g',str(gain),'-'],stdout=subprocess.PIPE,stderr=log,bufsize=0);proc=p
+        try:
+            result=read_samples(p,hz,center,analysis_bandwidth(hz,bw),seconds,STOP)
+            if result is None:return None
+            result['gain']=gain
+            with connect() as c:c.execute('INSERT INTO mysteries VALUES(?,?,?,?) ON CONFLICT(hz) DO UPDATE SET seen=excluded.seen,result=excluded.result,score=excluded.score',(hz,now(),json.dumps(result),result['score']))
+            return result
+        finally:
+            if p.poll() is None:p.terminate()
+            try:p.wait(timeout=2)
+            except subprocess.TimeoutExpired:p.kill();p.wait()
+            p.stdout.close()
+            with LOCK:proc=None
+
+def manual_mystery(hz,bw,gain,seconds):
+    with LOCK:
+        if scheduler.enabled or updater.pending() or state['mode']!='idle':raise ValueError('Stop receiver and disable schedule first')
+        STOP.clear();state.update(mode='analysing',message='Investigating coarse RF energy',error=None)
+    try:return mystery_capture(hz,bw,gain,seconds)
+    finally:
+        with LOCK:state.update(mode='idle',message='Receiver ready')
+
+def mystery_for(hz):
+    r=rows('SELECT seen,result FROM mysteries WHERE hz=?',(hz,))
+    return dict(json.loads(r[0]['result']),seen=r[0]['seen']) if r else None
+
+def similar_patterns(hz,result):
+    if not result or not result.get('period_s'):return []
+    period=result['period_s'];matches=[]
+    for row in rows("SELECT hz,result FROM mysteries WHERE hz!=? AND score>=80 ORDER BY seen DESC LIMIT 1000",(hz,)):
+        r=json.loads(row['result']);p=r.get('period_s')
+        if not p:continue
+        error=abs(period-p)/max(period,p);duty=abs(result['active_fraction']-r['active_fraction'])
+        if error<=.15 and duty<=.2:
+            matches.append({'hz':row['hz'],'period_s':p,'active_fraction':r['active_fraction'],'difference':round(error+duty,3)})
+    return sorted(matches,key=lambda x:x['difference'])[:5]
+
+def mystery_list():
+    records=rows("SELECT m.hz,m.seen,m.result,m.score,n.notes,n.source,n.star FROM mysteries m LEFT JOIN notebook n ON n.hz=m.hz LEFT JOIN signals s ON s.hz=m.hz WHERE coalesce(s.ignored,0)=0 ORDER BY coalesce(n.star,0) DESC,m.score DESC,m.seen DESC LIMIT 100")
+    return [dict(r,result=json.loads(r['result'])) for r in records]
+
+def save_notebook(body):
+    hz=int(body['hz']);notes=str(body.get('notes',''));source=str(body.get('source',''));confidence=str(body.get('confidence','Unknown'))
+    if not 24000000<=hz<=1750000000 or len(notes)>2000 or len(source)>120 or confidence not in ('Unknown','Possible','Likely','Confirmed by user'):raise ValueError('Invalid notebook entry')
+    with connect() as c:c.execute('INSERT INTO notebook VALUES(?,?,?,?,?,?) ON CONFLICT(hz) DO UPDATE SET seen=excluded.seen,notes=excluded.notes,source=excluded.source,confidence=excluded.confidence,star=excluded.star',(hz,now(),notes,source,confidence,int(body.get('star') is True)))
+
+def resume_last_scan():
+    with LOCK:
+        if scheduler.enabled or updater.pending() or state['mode']!='idle':raise ValueError('Disable schedule and stop receiver first')
+        s=rows("SELECT params FROM sessions ORDER BY id DESC LIMIT 1")
+        if not s:raise ValueError('No previous scan configuration')
+        start_scan(json.loads(s[0]['params']))
 
 def signal_details(hz):
     saved=rows('SELECT * FROM signals WHERE hz=?',(hz,))
@@ -327,7 +401,7 @@ def signal_details(hz):
     if hint['kind']!='unknown': label=hint['service']
     prefs=rows('SELECT gain,mode FROM signal_preferences WHERE hz=?',(hz,))
     queue=rows('SELECT attempts,next_try,outcome FROM analysis_queue WHERE hz=?',(hz,))
-    return {'hz':hz,'record':record,'observations':obs,'checks':checks,'category':label,'audio_modes':modes,'recognition':recognition_for(hz),'allocation':hint,'preferences':prefs[0] if prefs else None,'analysis_queue':queue[0] if queue else None,'group':database_group(hz,recognition_for(hz)),'activity':activity_profile(hz),'changes':rows('SELECT seen,previous,current FROM signal_changes WHERE hz=? ORDER BY id DESC LIMIT 10',(hz,)),'rds':next(iter(rows('SELECT ps,pi,seen FROM station_rds WHERE hz=?',(hz,))),None),'rds_available':bool(shutil.which('redsea')),'interference_hints':interference_hints(hz,recognition_for(hz)),'offset_test':next(iter(rows('SELECT seen,result FROM interference_tests WHERE hz=?',(hz,))),None),'custom_ranges':rows('SELECT name,source FROM custom_ranges WHERE lo<=? AND hi>=? ORDER BY hi-lo',(hz,hz)),'analysis_history':[dict(json.loads(x['result']),seen=x['seen']) for x in rows('SELECT seen,result FROM analysis_history WHERE hz=? ORDER BY id DESC LIMIT 20',(hz,))]}
+    return {'hz':hz,'record':record,'observations':obs,'checks':checks,'category':label,'audio_modes':modes,'recognition':recognition_for(hz),'allocation':hint,'preferences':prefs[0] if prefs else None,'analysis_queue':queue[0] if queue else None,'group':database_group(hz,recognition_for(hz)),'activity':activity_profile(hz),'changes':rows('SELECT seen,previous,current FROM signal_changes WHERE hz=? ORDER BY id DESC LIMIT 10',(hz,)),'rds':next(iter(rows('SELECT ps,pi,seen FROM station_rds WHERE hz=?',(hz,))),None),'rds_available':bool(shutil.which('redsea')),'interference_hints':interference_hints(hz,recognition_for(hz)),'offset_test':next(iter(rows('SELECT seen,result FROM interference_tests WHERE hz=?',(hz,))),None),'custom_ranges':rows('SELECT name,source FROM custom_ranges WHERE lo<=? AND hi>=? ORDER BY hi-lo',(hz,hz)),'mystery':mystery_for(hz),'similar_patterns':similar_patterns(hz,mystery_for(hz)),'notebook':next(iter(rows('SELECT * FROM notebook WHERE hz=?',(hz,))),None),'authorised_profile':next(iter(rows('SELECT * FROM authorised_profiles WHERE hz=?',(hz,))),None),'analysis_history':[dict(json.loads(x['result']),seen=x['seen']) for x in rows('SELECT seen,result FROM analysis_history WHERE hz=? ORDER BY id DESC LIMIT 20',(hz,))]}
 
 def recognition_for(hz):
     saved=rows('SELECT seen,result FROM recognitions WHERE hz=?',(hz,))
@@ -762,6 +836,18 @@ def smart_worker(sid,params):
                         except (RuntimeError,ValueError,OSError,subprocess.TimeoutExpired) as e:
                             queue_result(hz,'retry',attempts)
                             with open(DATA/'receiver.log','a') as log: log.write(f'Queued analysis skipped: {e}\n')
+                if params.get('mystery_hunt') and not expired() and (deadline is None or time.monotonic()+20<deadline):
+                    candidates=rows("""SELECT s.hz,s.bandwidth,r.result FROM signals s JOIN recognitions r ON r.hz=s.hz LEFT JOIN mysteries m ON m.hz=s.hz LEFT JOIN notebook n ON n.hz=s.hz
+                    WHERE s.ignored=0 AND s.hz BETWEEN ? AND ? AND datetime(s.last_seen)>datetime('now','-30 minutes')
+                    AND (m.hz IS NULL OR datetime(m.seen)<datetime('now','-1 day'))
+                    ORDER BY coalesce(n.star,0) DESC,m.seen,s.snr DESC LIMIT 12""",(round(a*1e6),round(b*1e6)))
+                    for candidate in candidates:
+                        rec=json.loads(candidate['result'])
+                        if rec.get('clip_percent',0)>=.5 or rec.get('overloaded') or rec.get('relative_snr',0)<8 or rec.get('label') in ('Likely broadcast audio','Weak / not confirmed','Likely carrier'):continue
+                        with LOCK:state.update(message=f'Mystery investigation · {candidate["hz"]/1e6:.3f} MHz',phase='mystery')
+                        try:mystery_capture(candidate['hz'],candidate['bandwidth'],bounded_gain(rec.get('selected_gain',band['gain']),params.get('lna',False)),10)
+                        except (RuntimeError,OSError,ValueError,subprocess.TimeoutExpired):receiver_event('mystery_capture_error')
+                        break
                 if params.get('learn') and params.get('adaptive'): remember_band(params,a,b,band_gains.get(i,band['gain']),band['threshold'])
             if cycle%10==0:
                 rotate_log()
@@ -787,7 +873,7 @@ def start_scan(body,scheduled=False):
     params['strategy']=str(body.get('strategy','automatic'))
     if params['strategy'] not in ('automatic','discovery','investigation','monitor'): raise ValueError('Invalid smart strategy')
     if not params['smart']: params['strategy']='automatic'
-    for key in ('recover','resume','rds','priorities','learn','auto_threshold','deep_analysis'): params[key]=str(body.get(key,'false')).lower() in ('true','1','on')
+    for key in ('recover','resume','rds','priorities','learn','auto_threshold','deep_analysis','mystery_hunt'): params[key]=str(body.get(key,'false')).lower() in ('true','1','on')
     params['antenna']=str(body.get('antenna','')).strip()[:80]
     params['cb']=26.95<=params['start']<params['end']<=28.01 and params['bin']<=2 and not params['smart']
     if not (24<=params['start']<params['end']<=1750 and .1<=params['end']-params['start']<=(1726 if params['smart'] else 100) and 0<=params['gain']<=49.6 and 3<=params['threshold']<=30 and 2<=params['interval']<=60 and 0<=params['duration']<=1440 and 1<=params['bin']<=100): raise ValueError('Check settings: 24–1750 MHz, span 0.1–100 MHz (or full range in smart mode), duration 0–1440 min, gain 0–49.6 dB, threshold 3–30 dB')
@@ -845,7 +931,7 @@ def get_status():
         result['total']=c.execute('SELECT count(*) FROM signals').fetchone()[0]
         result['hits']=c.execute('SELECT count(*) FROM observations').fetchone()[0]
         result['session_hits']=c.execute('SELECT count(DISTINCT signal_id) FROM observations WHERE session_id=?',(result['session'],)).fetchone()[0]
-    result['analysis_queue']=queue_counts(); result['health']=health(); result['version']='0.6.2'; return result
+    result['analysis_queue']=queue_counts(); result['health']=health(); result['version']='0.6.3'; return result
 
 def rows(q,args=()):
     with connect() as c: return [dict(x) for x in c.execute(q,args).fetchall()]
@@ -878,7 +964,7 @@ class Handler(BaseHTTPRequestHandler):
         u=urlparse(self.path); p=u.path; q=parse_qs(u.query)
         if p=='/api/update/status': return self.reply(updater.status())
         if p=='/api/update/check':
-            try: return self.reply(updater.release('0.6.2'))
+            try: return self.reply(updater.release('0.6.3'))
             except Exception as e: return self.reply({'error':'GitHub release check failed: '+str(e)},503)
         if p=='/api/radar': return self.reply(radar.status())
         if p=='/api/radar/lookup':
@@ -889,6 +975,7 @@ class Handler(BaseHTTPRequestHandler):
             try: return self.reply(radar.saved_trail(q.get('hex',[''])[0]))
             except ValueError as e: return self.reply({'error':str(e)},400)
         if p=='/api/radar/daily': return self.reply(radar.daily())
+        if p=='/api/mysteries': return self.reply(mystery_list())
         if p=='/api/radar/coverage': return self.reply(radar.coverage())
         if p=='/api/autonomous': return self.reply(scheduler.status())
         if p=='/api/system/history': return self.reply({'samples':health_history(),'devices':usb_inventory(),'uptime':float(Path('/proc/uptime').read_text().split()[0]),'learned':rows('SELECT count(*) AS n FROM learned_bands')[0]['n']})
@@ -970,13 +1057,32 @@ class Handler(BaseHTTPRequestHandler):
                     if scheduler.enabled: raise ValueError('Disable autonomous operation before updating')
                     if state['mode']!='idle': raise ValueError('Stop scanning, listening or radar first')
                     if not Path('/etc/systemd/system/signalhunter-update.path').is_file(): raise ValueError('Update service is not installed; run setup-updater.sh')
-                    updater.queue(str(body['version']),'0.6.2')
+                    updater.queue(str(body['version']),'0.6.3')
                 return self.reply({'ok':True},202)
             if updater.pending(): return self.reply({'error':'Software update in progress'},409)
             if p=='/api/autonomous/config': return self.reply(scheduler.configure(body))
             if p=='/api/autonomous/stop': return self.reply(scheduler.disable())
             if p in ('/api/scan/stop','/api/radar/stop') and scheduler.enabled: scheduler.disable()
             if p in ('/api/radar/start','/api/scan/start','/api/live/start','/api/signal/analyse','/api/signal/rds','/api/signal/probe') and scheduler.enabled: raise ValueError('Disable autonomous operation first')
+            if p=='/api/scan/resume': resume_last_scan();return self.reply({'ok':True})
+            if p=='/api/notebook': save_notebook(body);return self.reply({'ok':True})
+            if p=='/api/receiver/profile':
+                with LOCK:
+                    if state['mode']!='idle':raise ValueError('Stop receiver before changing profile')
+                    save_authorised_profile(body)
+                return self.reply({'ok':True})
+            if p=='/api/receiver/profile/delete':
+                with LOCK:
+                    if state['mode']!='idle':raise ValueError('Stop receiver before changing profile')
+                    with connect() as c:c.execute('DELETE FROM authorised_profiles WHERE hz=?',(int(body['hz']),))
+                return self.reply({'ok':True})
+            if p=='/api/mystery/investigate':
+                try:return self.reply({'result':manual_mystery(int(body['hz']),int(body.get('bandwidth',25000)),float(body['gain']),int(body['seconds']))})
+                except (OSError,RuntimeError,subprocess.TimeoutExpired) as e:return self.reply({'error':str(e)},503)
+            if p=='/api/mystery/stop':
+                with LOCK:
+                    if state['mode']=='analysing' and state['message']=='Investigating coarse RF energy':STOP.set();safe_stop(proc)
+                return self.reply({'ok':True})
             if p=='/api/custom-ranges/import': return self.reply({'imported':import_ranges(body['ranges'])})
             if p=='/api/custom-ranges/delete':
                 with connect() as c: c.execute('DELETE FROM custom_ranges WHERE id=?',(int(body['id']),))
@@ -1005,8 +1111,8 @@ class Handler(BaseHTTPRequestHandler):
             elif p=='/api/live/audio':
                 with LOCK:
                     token=str(body['token']); live.check(token); mode=str(body.get('mode',''))
-                    if mode and (mode not in audio_modes(live.hz) or (mode!='wbfm' and body.get('permitted') is not True)): raise ValueError('Audio unavailable or permission not confirmed')
-                    return self.reply({'seq':live.set_mode(token,mode)})
+                    if mode and (mode not in audio_modes(live.hz) or (not (mode=='wbfm' and 88e6<=live.hz<=108e6) and body.get('permitted') is not True)): raise ValueError('Audio unavailable or permission not confirmed')
+                    return self.reply({'seq':live.set_mode(token,mode,body.get('bandwidth'))})
             elif p=='/api/live/squelch':
                 live.set_squelch(str(body['token']),float(body['threshold']))
             elif p=='/api/maintenance': return self.reply(maintain())
@@ -1040,7 +1146,7 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError: return self.reply({'error':'Invalid frequency'},400)
         mode=q.get('mode',['wbfm'])[0]
         if not math.isfinite(f) or not 0<=gain<=49.6 or mode not in audio_modes(f*1e6): return self.reply({'error':'Audio mode unavailable for this frequency'},400)
-        if mode!='wbfm' and q.get('permitted',['0'])[0]!='1': return self.reply({'error':'Confirm permitted reception first'},400)
+        if not (mode=='wbfm' and 88<=f<=108) and q.get('permitted',['0'])[0]!='1': return self.reply({'error':'Confirm permitted reception first'},400)
         sample_rate={'wbfm':'200k','fm':'24k','am':'24k','usb':'12k','lsb':'12k'}[mode]
         out_rate={'wbfm':'48k','fm':'24k','am':'24k','usb':'12k','lsb':'12k'}[mode]
         with LOCK:

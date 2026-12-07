@@ -28,7 +28,7 @@ def validate_config(body):
     if not isinstance(p,dict):raise ValueError('Invalid scan profile')
     out={k:float(p.get(k,d)) for k,d in [('start',24),('end',1750),('gain',7.7),('threshold',6),('interval',5),('bin',25)]}
     if not all(math.isfinite(v) for v in out.values()) or not (24<=out['start']<out['end']<=1750 and out['end']-out['start']>=.1 and 0<=out['gain']<=49.6 and 3<=out['threshold']<=30 and 2<=out['interval']<=60 and 1<=out['bin']<=100):raise ValueError('Invalid scan profile')
-    for k in ('lna','adaptive','auto_analyse','priorities','learn','auto_threshold','rds','deep_analysis'):
+    for k in ('lna','adaptive','auto_analyse','priorities','learn','auto_threshold','rds','deep_analysis','mystery_hunt'):
         out[k]=str(p.get(k,'false')).lower() in ('true','1','on')
     out['antenna']=str(p.get('antenna',''))[:80]
     gain=str(body.get('radar_gain','auto'))
