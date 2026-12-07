@@ -8,6 +8,8 @@ from live import Live
 import updater
 from recognition import classify, RATE, signal_type, select_gain, repeatability
 from mystery import read_samples
+from spectrum_patterns import scan_patterns
+from uk_reference import reference_matches, calling_matches, library
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 from datetime import datetime, timezone, timedelta
@@ -58,7 +60,9 @@ with connect() as c:
     CREATE INDEX IF NOT EXISTS analysis_history_hz ON analysis_history(hz,id);
     CREATE TABLE IF NOT EXISTS mysteries(hz INTEGER PRIMARY KEY,seen TEXT NOT NULL,result TEXT NOT NULL,score INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS notebook(hz INTEGER PRIMARY KEY,seen TEXT NOT NULL,notes TEXT NOT NULL,source TEXT NOT NULL,confidence TEXT NOT NULL,star INTEGER NOT NULL);
-    CREATE TABLE IF NOT EXISTS authorised_profiles(hz INTEGER PRIMARY KEY,mode TEXT NOT NULL,purpose TEXT NOT NULL);''')
+    CREATE TABLE IF NOT EXISTS authorised_profiles(hz INTEGER PRIMARY KEY,mode TEXT NOT NULL,purpose TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS sweep_patterns(id INTEGER PRIMARY KEY,session_id INTEGER,seen TEXT NOT NULL,result TEXT NOT NULL);
+    CREATE INDEX IF NOT EXISTS sweep_patterns_seen ON sweep_patterns(seen);''')
     if 'ignored' not in {r[1] for r in c.execute('PRAGMA table_info(signals)')}:
         c.execute('ALTER TABLE signals ADD COLUMN ignored INTEGER NOT NULL DEFAULT 0')
 
@@ -109,9 +113,12 @@ def allocation(hz):
     if matches:
         a,b,service,expected,bw,kind=min(matches,key=lambda r:r[1]-r[0])
         return dict(service=service,expected=expected,bandwidth=bw,kind=kind,source=UK_SOURCE)
+    refs=reference_matches(hz)
+    if refs:
+        r=refs[0];return dict(service=r['service'],expected='Various / unverified',bandwidth=None,kind='allocation',source=r['source'])
     return dict(service='Unclassified allocation',expected='Unknown',bandwidth=None,kind='unknown',source=UK_SOURCE)
 
-GROUPS=['FM broadcast','CB radio','Amateur radio','Business / shared allocations','Aviation & navigation','Digital broadcasting','Wireless / IoT shared','PMR446','Other digital candidates','Unidentified']
+GROUPS=['FM broadcast','CB radio','Amateur radio','Business / shared allocations','Aviation & navigation','Digital broadcasting','Wireless / IoT shared','PMR446','Other digital candidates','Unidentified','Mobile broadband','Satellite & space','Weather & science','Shared radio services']
 def database_group(hz,rec=None):
     h=allocation(hz); service=h['service']
     if h['expected']=='WFM': return GROUPS[0]
@@ -122,6 +129,8 @@ def database_group(hz,rec=None):
     if 'Aeronautical' in service or 'aircraft surveillance' in service: return GROUPS[4]
     if 'broadcasting' in service: return GROUPS[5]
     if any(a*1e6<=hz<b*1e6 for a,b in [(138,173.1),(450,470)]): return GROUPS[3]
+    refs=reference_matches(hz)
+    if refs:return refs[0]['group']
     if signal_type(rec)=='data': return GROUPS[8]
     return GROUPS[9]
 
@@ -401,7 +410,7 @@ def signal_details(hz):
     if hint['kind']!='unknown': label=hint['service']
     prefs=rows('SELECT gain,mode FROM signal_preferences WHERE hz=?',(hz,))
     queue=rows('SELECT attempts,next_try,outcome FROM analysis_queue WHERE hz=?',(hz,))
-    return {'hz':hz,'record':record,'observations':obs,'checks':checks,'category':label,'audio_modes':modes,'recognition':recognition_for(hz),'allocation':hint,'preferences':prefs[0] if prefs else None,'analysis_queue':queue[0] if queue else None,'group':database_group(hz,recognition_for(hz)),'activity':activity_profile(hz),'changes':rows('SELECT seen,previous,current FROM signal_changes WHERE hz=? ORDER BY id DESC LIMIT 10',(hz,)),'rds':next(iter(rows('SELECT ps,pi,seen FROM station_rds WHERE hz=?',(hz,))),None),'rds_available':bool(shutil.which('redsea')),'interference_hints':interference_hints(hz,recognition_for(hz)),'offset_test':next(iter(rows('SELECT seen,result FROM interference_tests WHERE hz=?',(hz,))),None),'custom_ranges':rows('SELECT name,source FROM custom_ranges WHERE lo<=? AND hi>=? ORDER BY hi-lo',(hz,hz)),'mystery':mystery_for(hz),'similar_patterns':similar_patterns(hz,mystery_for(hz)),'notebook':next(iter(rows('SELECT * FROM notebook WHERE hz=?',(hz,))),None),'authorised_profile':next(iter(rows('SELECT * FROM authorised_profiles WHERE hz=?',(hz,))),None),'analysis_history':[dict(json.loads(x['result']),seen=x['seen']) for x in rows('SELECT seen,result FROM analysis_history WHERE hz=? ORDER BY id DESC LIMIT 20',(hz,))]}
+    return {'hz':hz,'record':record,'observations':obs,'checks':checks,'category':label,'audio_modes':modes,'recognition':recognition_for(hz),'allocation':hint,'preferences':prefs[0] if prefs else None,'analysis_queue':queue[0] if queue else None,'group':database_group(hz,recognition_for(hz)),'activity':activity_profile(hz),'changes':rows('SELECT seen,previous,current FROM signal_changes WHERE hz=? ORDER BY id DESC LIMIT 10',(hz,)),'rds':next(iter(rows('SELECT ps,pi,seen FROM station_rds WHERE hz=?',(hz,))),None),'rds_available':bool(shutil.which('redsea')),'interference_hints':interference_hints(hz,recognition_for(hz)),'offset_test':next(iter(rows('SELECT seen,result FROM interference_tests WHERE hz=?',(hz,))),None),'custom_ranges':rows('SELECT name,source FROM custom_ranges WHERE lo<=? AND hi>=? ORDER BY hi-lo',(hz,hz)),'reference_matches':reference_matches(hz),'calling_matches':calling_matches(hz),'mystery':mystery_for(hz),'similar_patterns':similar_patterns(hz,mystery_for(hz)),'notebook':next(iter(rows('SELECT * FROM notebook WHERE hz=?',(hz,))),None),'authorised_profile':next(iter(rows('SELECT * FROM authorised_profiles WHERE hz=?',(hz,))),None),'analysis_history':[dict(json.loads(x['result']),seen=x['seen']) for x in rows('SELECT seen,result FROM analysis_history WHERE hz=? ORDER BY id DESC LIMIT 20',(hz,))]}
 
 def recognition_for(hz):
     saved=rows('SELECT seen,result FROM recognitions WHERE hz=?',(hz,))
@@ -657,7 +666,11 @@ def commit_sweep(rows,sid,params):
     cb=params.get('cb',False)
     points,found=analyze(rows,params['threshold'],fm,params.get('smart',False),cb)
     stamp=now()
+    patterns=scan_patterns(points,found,rows)
     with connect() as c:
+        if patterns['combs'] or patterns['clusters']:
+            c.execute('INSERT INTO sweep_patterns(session_id,seen,result) VALUES(?,?,?)',(sid,stamp,json.dumps(patterns)))
+            c.execute('DELETE FROM sweep_patterns WHERE id NOT IN (SELECT id FROM sweep_patterns ORDER BY id DESC LIMIT 500)')
         accepted=[]; new=[]; seen=set()
         for hz,p,s,b in sorted(found,key=lambda x:-x[2]):
             tolerance=0 if fm or cb else min(15000,max(2500,params['bin']*500))
@@ -678,7 +691,7 @@ def commit_sweep(rows,sid,params):
             c.execute('INSERT INTO band_samples(session_id,seen,lo,hi,gain,floor) VALUES(?,?,?,?,?,?)',(sid,stamp,params['start'],params['end'],params['gain'],floor))
     found=accepted
     with LOCK:
-        latest={'points':points,'time':stamp,'candidates':len(found),'peaks':[{'hz':f,'peak':p,'snr':s,'bandwidth':b} for f,p,s,b in sorted(found,key=lambda x:-x[2])],'session':sid,'sweep':state['sweep']+1}
+        latest={'points':points,'time':stamp,'patterns':patterns,'candidates':len(found),'peaks':[{'hz':f,'peak':p,'snr':s,'bandwidth':b} for f,p,s,b in sorted(found,key=lambda x:-x[2])],'session':sid,'sweep':state['sweep']+1}
         state['sweep']+=1
     return new
 
@@ -931,7 +944,7 @@ def get_status():
         result['total']=c.execute('SELECT count(*) FROM signals').fetchone()[0]
         result['hits']=c.execute('SELECT count(*) FROM observations').fetchone()[0]
         result['session_hits']=c.execute('SELECT count(DISTINCT signal_id) FROM observations WHERE session_id=?',(result['session'],)).fetchone()[0]
-    result['analysis_queue']=queue_counts(); result['health']=health(); result['version']='0.6.3'; return result
+    result['analysis_queue']=queue_counts(); result['health']=health(); result['version']='0.6.4'; return result
 
 def rows(q,args=()):
     with connect() as c: return [dict(x) for x in c.execute(q,args).fetchall()]
@@ -964,7 +977,7 @@ class Handler(BaseHTTPRequestHandler):
         u=urlparse(self.path); p=u.path; q=parse_qs(u.query)
         if p=='/api/update/status': return self.reply(updater.status())
         if p=='/api/update/check':
-            try: return self.reply(updater.release('0.6.3'))
+            try: return self.reply(updater.release('0.6.4'))
             except Exception as e: return self.reply({'error':'GitHub release check failed: '+str(e)},503)
         if p=='/api/radar': return self.reply(radar.status())
         if p=='/api/radar/lookup':
@@ -976,6 +989,14 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError as e: return self.reply({'error':str(e)},400)
         if p=='/api/radar/daily': return self.reply(radar.daily())
         if p=='/api/mysteries': return self.reply(mystery_list())
+        if p=='/api/frequency-reference':
+            ref=library()
+            ref['ranges']+=[{'start_mhz':a,'end_mhz':b,'service':service,'source':UK_SOURCE} for a,b,service,expected,bw,kind in UK_HINTS]
+            ref['calling']+=[{'mhz':hz/1e6,'service':f'CB {name} channel {i+1}','source':UK_SOURCE} for name,channels in (('UK',CB_UK),('CEPT',CB_CEPT)) for i,hz in enumerate(channels)]
+            ref['ranges'].sort(key=lambda r:r['start_mhz'])
+            ref['calling'].sort(key=lambda r:r['mhz'])
+            return self.reply(ref)
+        if p=='/api/sweep-patterns': return self.reply([dict(r,result=json.loads(r['result'])) for r in rows('SELECT * FROM sweep_patterns ORDER BY id DESC LIMIT 100')])
         if p=='/api/radar/coverage': return self.reply(radar.coverage())
         if p=='/api/autonomous': return self.reply(scheduler.status())
         if p=='/api/system/history': return self.reply({'samples':health_history(),'devices':usb_inventory(),'uptime':float(Path('/proc/uptime').read_text().split()[0]),'learned':rows('SELECT count(*) AS n FROM learned_bands')[0]['n']})
@@ -1057,7 +1078,7 @@ class Handler(BaseHTTPRequestHandler):
                     if scheduler.enabled: raise ValueError('Disable autonomous operation before updating')
                     if state['mode']!='idle': raise ValueError('Stop scanning, listening or radar first')
                     if not Path('/etc/systemd/system/signalhunter-update.path').is_file(): raise ValueError('Update service is not installed; run setup-updater.sh')
-                    updater.queue(str(body['version']),'0.6.3')
+                    updater.queue(str(body['version']),'0.6.4')
                 return self.reply({'ok':True},202)
             if updater.pending(): return self.reply({'error':'Software update in progress'},409)
             if p=='/api/autonomous/config': return self.reply(scheduler.configure(body))

@@ -1,8 +1,8 @@
-## V0.6.3 — Mystery Signal Hunter and advanced receiver
+## V0.6.4 — UK frequency reference and spectral diagnostics
 
-- Manual extended 10/30/60-second coarse energy investigations with repeating-pattern estimates and optional bounded automatic mystery investigations.
-- Interesting discoveries and daily highlight, bookmarks and personal notebook, energy graphs and synthesised energy-tone playback.
-- Full supported-range manual spectrum inspection, selectable authorised audio modes, mode-specific adjustable live filter bandwidth, gain and squelch, exact-frequency authorised reception profiles.
-- Return to previous scan configuration with a new session.
+- Curated public UK spectrum reference using Ofcom UKFAT 2026, mobile spectrum information and selected RSGB calling frequencies, with source links and lookup.
+- Additional automatic database categories, retroactively displayed without rewriting discoveries.
+- Regular spectral comb detection from plotted samples, sweep-row pitch comparison, nearby candidate clusters and saved pattern events.
+- No automatic deletion or merging; allocation and pattern matches are not transmitter identification. No changes to authorised audio permissions.
 
-No recovered message content or raw I/Q is saved by mystery investigations. 10 Hz energy statistics cannot characterise fast radar pulses. Pattern similarity and automatic waveform hints do not prove identity. No new dependencies. Hardware and browser validation still required.
+Reference is selected, not a full regulatory or licence-holder database. No new dependencies. Physical receiver and browser validation still required.

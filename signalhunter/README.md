@@ -97,3 +97,7 @@ Averaged windowed spectrum and noise-relative evidence, estimated 99% occupied e
 ## V0.6.3
 
 Mystery Signal Hunter: manual 10/30/60-second coarse RF power investigations, 10 Hz energy pattern and periodicity estimates, saved interest scores, notebook and bookmarks, synthesised energy-tone playback, and optional smart-scan mystery investigations. No IQ files or recovered audio are stored for this feature. Fast pulses and brief bursts can be missed. Manual spectrum inspection across the supported tuner range, adjustable mode-specific audio bandwidth in the live inspector, exact-frequency public/authorised profiles and return to last saved scan configuration. Gain is selected before starting live capture. Existing single-receiver and authorisation safeguards remain.
+
+## V0.6.4
+
+Curated UK reference sources checked 2026-12-07: Ofcom UKFAT (3 July 2026), mobile and wireless broadband technical information, RSGB band plans and selected calling frequencies. Additional broad categories apply immediately to existing records. Reference page supports text/frequency lookup. Public broadcast transmitter source is linked, not imported. Sweep geometry diagnostics search plotted peaks for runs of at least five regularly spaced maxima and compare spacing with the actual rtl_power row pitch. Nearby candidate clusters are displayed but never merged. Last 500 pattern events are stored, latest 100 shown. This is a heuristic: regular spacing alone is not proof of interference. No new hardware dependencies or audio permissions.
