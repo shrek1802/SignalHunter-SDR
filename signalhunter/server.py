@@ -41,7 +41,13 @@ with connect() as c:
     CREATE INDEX IF NOT EXISTS queue_due ON analysis_queue(next_try);
     CREATE TABLE IF NOT EXISTS station_rds(hz INTEGER PRIMARY KEY,ps TEXT NOT NULL,pi TEXT NOT NULL,seen TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS signal_changes(id INTEGER PRIMARY KEY,hz INTEGER NOT NULL,seen TEXT NOT NULL,previous TEXT NOT NULL,current TEXT NOT NULL);
-    CREATE INDEX IF NOT EXISTS signal_changes_hz ON signal_changes(hz,seen);''')
+    CREATE INDEX IF NOT EXISTS signal_changes_hz ON signal_changes(hz,seen);
+    CREATE INDEX IF NOT EXISTS obs_seen ON observations(seen);
+    CREATE TABLE IF NOT EXISTS analysis_events(id INTEGER PRIMARY KEY,hz INTEGER NOT NULL,seen TEXT NOT NULL,outcome TEXT NOT NULL);
+    CREATE INDEX IF NOT EXISTS analysis_events_seen ON analysis_events(seen);
+    CREATE TABLE IF NOT EXISTS receiver_events(id INTEGER PRIMARY KEY,seen TEXT NOT NULL,kind TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS band_samples(id INTEGER PRIMARY KEY,session_id INTEGER NOT NULL,seen TEXT NOT NULL,lo REAL NOT NULL,hi REAL NOT NULL,gain REAL NOT NULL,floor REAL NOT NULL);
+    CREATE INDEX IF NOT EXISTS band_samples_session ON band_samples(session_id);''')
     if 'ignored' not in {r[1] for r in c.execute('PRAGMA table_info(signals)')}:
         c.execute('ALTER TABLE signals ADD COLUMN ignored INTEGER NOT NULL DEFAULT 0')
 
@@ -147,6 +153,89 @@ def activity_profile(hz):
         if r['d'] is not None and r['h'] is not None: grid[(r['d']+6)%7][r['h']]=r['n']
     return {'grid':grid,'total':sum(map(sum,grid)),'timezone':'UTC','days':7}
 
+def intel_report(hours=24):
+    if hours not in (24,168): raise ValueError('Choose 24 hours or 7 days')
+    end=datetime.now(timezone.utc); begin=end-timedelta(hours=hours); cutoff=begin.isoformat(timespec='seconds')
+    with connect() as c:
+        new=c.execute("SELECT count(*) FROM signals WHERE first_seen>=?",(cutoff,)).fetchone()[0]
+        recent=c.execute("SELECT count(*) AS hits,count(DISTINCT hz) AS active FROM observations WHERE seen>=?",(cutoff,)).fetchone()
+        checks=c.execute("SELECT count(*) AS total,coalesce(sum(detected),0) AS positive FROM checks WHERE seen>=?",(cutoff,)).fetchone()
+        events={r[0]:r[1] for r in c.execute("SELECT outcome,count(*) FROM analysis_events WHERE seen>=? GROUP BY outcome",(cutoff,))}
+        latest_analysed=c.execute("SELECT count(*) FROM recognitions WHERE seen>=?",(cutoff,)).fetchone()[0]
+        failures=c.execute("SELECT count(*) FROM receiver_events WHERE seen>=?",(cutoff,)).fetchone()[0]
+        sessions=c.execute("SELECT started,ended,status FROM sessions WHERE started IS NOT NULL AND (ended IS NULL OR ended>=?)",(cutoff,)).fetchall()
+        grouped=c.execute("SELECT o.hz,count(*) AS hits,max(o.snr) AS snr,max(o.bandwidth) AS bandwidth,r.result AS recognition FROM observations o LEFT JOIN recognitions r ON r.hz=o.hz WHERE o.seen>=? GROUP BY o.hz",(cutoff,)).fetchall()
+        bands=c.execute("SELECT cast(hz/100000000 AS integer)*100 AS low,count(*) AS hits,count(DISTINCT hz) AS signals FROM observations WHERE seen>=? GROUP BY low ORDER BY low",(cutoff,)).fetchall()
+    seconds=0
+    for r in sessions:
+        try:
+            a=datetime.fromisoformat(r['started']);b=datetime.fromisoformat(r['ended']) if r['ended'] else end
+            if a.tzinfo is None or b.tzinfo is None: continue
+            seconds+=max(0,(min(end,b)-max(begin,a)).total_seconds())
+        except (TypeError,ValueError): pass
+    categories={}
+    for r in grouped:
+        try: rec=json.loads(r['recognition']) if r['recognition'] else None
+        except (ValueError,TypeError): rec=None
+        g=database_group(r['hz'],rec);v=categories.setdefault(g,{'group':g,'signals':0,'hits':0});v['signals']+=1;v['hits']+=r['hits']
+    strongest=sorted((dict(r) for r in grouped if r['snr'] is not None),key=lambda r:-r['snr'])[:20]
+    for r in strongest: r.pop('recognition',None)
+    return {'hours':hours,'from':cutoff,'to':end.isoformat(timespec='seconds'),'session_seconds':round(seconds),'new':new,'active':recent['active'],'observations':recent['hits'],'checks':checks['total'],'positive':checks['positive'],'latest_analysed':latest_analysed,'analysis_events':events,'receiver_errors':failures,'categories':sorted(categories.values(),key=lambda r:-r['hits']),'bands':[dict(r) for r in bands],'strongest':strongest,'queue':queue_counts()}
+
+def receiver_event(kind):
+    with connect() as c: c.execute('INSERT INTO receiver_events(seen,kind) VALUES(?,?)',(now(),kind))
+
+def backup_db():
+    # SQLite online backup API produces a consistent snapshot including WAL data.
+    if shutil.disk_usage(DATA).free<=max(100*1024*1024,DB.stat().st_size*3): raise RuntimeError('Insufficient free disk space for a safe snapshot')
+    folder=DATA/'database-backups';folder.mkdir(mode=0o700,exist_ok=True)
+    name=datetime.now(timezone.utc).strftime('signals-%Y%m%d-%H%M%S-%f.db')
+    target=folder/name;tmp=folder/(name+'.tmp')
+    try:
+        fd=os.open(tmp,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600);os.close(fd)
+        with connect() as src:
+            dst=sqlite3.connect(tmp)
+            try:
+                src.backup(dst,pages=256,sleep=.05)
+                if dst.execute('PRAGMA quick_check').fetchone()[0]!='ok': raise RuntimeError('Snapshot integrity check failed')
+            finally: dst.close()
+        tmp.replace(target)
+        # Retain seven daily/manual snapshots, never touch the live database.
+        for p in sorted(folder.glob('signals-*.db'),reverse=True)[7:]: p.unlink()
+        return name
+    finally:
+        if tmp.exists(): tmp.unlink()
+
+BACKUP_LOCK=threading.Lock()
+def create_backup():
+    with BACKUP_LOCK: return backup_db()
+
+def backup_list():
+    folder=DATA/'database-backups'
+    result=[]
+    for p in sorted(folder.glob('signals-*.db'),reverse=True)[:7]:
+        try: result.append({'name':p.name,'bytes':p.stat().st_size})
+        except FileNotFoundError: pass
+    return result
+
+def daily_backup_worker():
+    while True:
+        try:
+            prefix=datetime.now(timezone.utc).strftime('signals-%Y%m%d-')
+            if not any(r['name'].startswith(prefix) for r in backup_list()) and shutil.disk_usage(DATA).free>max(100*1024*1024,DB.stat().st_size*3):
+                create_backup()
+        except (OSError,sqlite3.Error,RuntimeError): pass
+        time.sleep(3600)
+
+def interference_hints(hz,rec):
+    hints=[]
+    if rec and (rec.get('overloaded') or rec.get('clip_percent',0)>=.5):
+        hints.append('ADC overload observed; classification unreliable.')
+    trials=(rec or {}).get('gain_trials',[])
+    if len(trials)>=2 and max(t.get('clip_percent',0) for t in trials)>=.5:
+        hints.append('At least one gain trial clipped. Compare lower gain or remove the amplifier.')
+    return hints
+
 def analysis_bandwidth(hz,estimated):
     return allocation(hz)['bandwidth'] or max(5000,min(190000,int(estimated or 25000)))
 
@@ -181,7 +270,7 @@ def signal_details(hz):
     if hint['kind']!='unknown': label=hint['service']
     prefs=rows('SELECT gain,mode FROM signal_preferences WHERE hz=?',(hz,))
     queue=rows('SELECT attempts,next_try,outcome FROM analysis_queue WHERE hz=?',(hz,))
-    return {'hz':hz,'record':record,'observations':obs,'checks':checks,'category':label,'audio_modes':modes,'recognition':recognition_for(hz),'allocation':hint,'preferences':prefs[0] if prefs else None,'analysis_queue':queue[0] if queue else None,'group':database_group(hz,recognition_for(hz)),'activity':activity_profile(hz),'changes':rows('SELECT seen,previous,current FROM signal_changes WHERE hz=? ORDER BY id DESC LIMIT 10',(hz,)),'rds':next(iter(rows('SELECT ps,pi,seen FROM station_rds WHERE hz=?',(hz,))),None),'rds_available':bool(shutil.which('redsea'))}
+    return {'hz':hz,'record':record,'observations':obs,'checks':checks,'category':label,'audio_modes':modes,'recognition':recognition_for(hz),'allocation':hint,'preferences':prefs[0] if prefs else None,'analysis_queue':queue[0] if queue else None,'group':database_group(hz,recognition_for(hz)),'activity':activity_profile(hz),'changes':rows('SELECT seen,previous,current FROM signal_changes WHERE hz=? ORDER BY id DESC LIMIT 10',(hz,)),'rds':next(iter(rows('SELECT ps,pi,seen FROM station_rds WHERE hz=?',(hz,))),None),'rds_available':bool(shutil.which('redsea')),'interference_hints':interference_hints(hz,recognition_for(hz))}
 
 def recognition_for(hz):
     saved=rows('SELECT seen,result FROM recognitions WHERE hz=?',(hz,))
@@ -216,6 +305,8 @@ def save_recognition(hz,result):
             if previous and current and previous!=current:
                 c.execute('INSERT INTO signal_changes(hz,seen,previous,current) VALUES(?,?,?,?)',(hz,now(),previous,current))
         c.execute('INSERT INTO recognitions(hz,seen,result) VALUES(?,?,?) ON CONFLICT(hz) DO UPDATE SET seen=excluded.seen,result=excluded.result',(hz,now(),json.dumps(result)))
+        outcome='overload' if result.get('overloaded') or result.get('clip_percent',0)>=.5 else 'weak' if result.get('label')=='Weak / not confirmed' else 'analysed'
+        c.execute('INSERT INTO analysis_events(hz,seen,outcome) VALUES(?,?,?)',(hz,now(),outcome))
 
 def manual_recognition(hz,bw,gain,lna=False):
     with LOCK:
@@ -426,6 +517,9 @@ def commit_sweep(rows,sid,params):
             ident=c.execute('SELECT id FROM signals WHERE hz=?',(hz,)).fetchone()[0]
             c.execute('INSERT INTO observations(session_id,signal_id,seen,hz,peak,snr,bandwidth) VALUES(?,?,?,?,?,?,?)',(sid,ident,stamp,hz,p,s,b))
         c.execute('UPDATE sessions SET sweeps=sweeps+1 WHERE id=?',(sid,))
+        if points:
+            floor=statistics.median(p[1] for p in points)
+            c.execute('INSERT INTO band_samples(session_id,seen,lo,hi,gain,floor) VALUES(?,?,?,?,?,?)',(sid,stamp,params['start'],params['end'],params['gain'],floor))
     found=accepted
     with LOCK:
         latest={'points':points,'time':stamp,'candidates':len(found),'peaks':[{'hz':f,'peak':p,'snr':s,'bandwidth':b} for f,p,s,b in sorted(found,key=lambda x:-x[2])],'session':sid,'sweep':state['sweep']+1}
@@ -523,6 +617,7 @@ def smart_worker(sid,params):
                     try:
                         sweep=capture_band(band,deadline);break
                     except (RuntimeError,OSError,subprocess.TimeoutExpired):
+                        receiver_event('sweep_error')
                         if not params.get('recover') or attempt==2: raise
                         with LOCK: state.update(message='Receiver retry · '+str(attempt+1)+'/2')
                         if STOP.wait(3): break
@@ -601,6 +696,7 @@ def start_scan(body):
     if params['strategy'] not in ('automatic','discovery','investigation','monitor'): raise ValueError('Invalid smart strategy')
     if not params['smart']: params['strategy']='automatic'
     for key in ('recover','resume','rds','priorities'): params[key]=str(body.get(key,'false')).lower() in ('true','1','on')
+    params['antenna']=str(body.get('antenna','')).strip()[:80]
     params['cb']=26.95<=params['start']<params['end']<=28.01 and params['bin']<=2 and not params['smart']
     if not (24<=params['start']<params['end']<=1750 and .1<=params['end']-params['start']<=(1726 if params['smart'] else 100) and 0<=params['gain']<=49.6 and 3<=params['threshold']<=30 and 2<=params['interval']<=60 and 0<=params['duration']<=1440 and 1<=params['bin']<=100): raise ValueError('Check settings: 24–1750 MHz, span 0.1–100 MHz (or full range in smart mode), duration 0–1440 min, gain 0–49.6 dB, threshold 3–30 dB')
     with LOCK:
@@ -632,7 +728,7 @@ def get_status():
         result['total']=c.execute('SELECT count(*) FROM signals').fetchone()[0]
         result['hits']=c.execute('SELECT count(*) FROM observations').fetchone()[0]
         result['session_hits']=c.execute('SELECT count(DISTINCT signal_id) FROM observations WHERE session_id=?',(result['session'],)).fetchone()[0]
-    result['analysis_queue']=queue_counts(); result['health']=health(); result['version']='0.5.9'; return result
+    result['analysis_queue']=queue_counts(); result['health']=health(); result['version']='0.6.0'; return result
 
 def rows(q,args=()):
     with connect() as c: return [dict(x) for x in c.execute(q,args).fetchall()]
@@ -649,7 +745,7 @@ def compare_sessions(a,b):
     mismatches=[k for k in keys if pa.get(k,False if k in ('smart','adaptive','lna') else None)!=pb.get(k,False if k in ('smart','adaptive','lna') else None)]
     aa,bb=measurements; common=sorted(aa.keys() & bb.keys())
     details=[{'hz':hz,'a':round(aa[hz]['snr'],2),'b':round(bb[hz]['snr'],2),'delta':round(bb[hz]['snr']-aa[hz]['snr'],2)} for hz in common]
-    return {'sessions':sessions,'mismatches':mismatches,'counts':[len(aa),len(bb)],'common':len(common),'only_a':len(aa.keys()-bb.keys()),'only_b':len(bb.keys()-aa.keys()),'median_delta':round(statistics.median(x['delta'] for x in details),2) if details else None,'details':details[:1000]}
+    return {'sessions':sessions,'mismatches':mismatches,'counts':[len(aa),len(bb)],'common':len(common),'only_a':len(aa.keys()-bb.keys()),'only_b':len(bb.keys()-aa.keys()),'median_delta':round(statistics.median(x['delta'] for x in details),2) if details else None,'details':details[:1000],'band_levels':[{ 'session':sid,'samples':rows('SELECT lo,hi,gain,avg(floor) AS level,count(*) AS samples FROM band_samples WHERE session_id=? GROUP BY lo,hi,gain ORDER BY lo,gain',(sid,))} for sid in (a,b)]}
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version='HTTP/1.0'
@@ -665,13 +761,29 @@ class Handler(BaseHTTPRequestHandler):
         u=urlparse(self.path); p=u.path; q=parse_qs(u.query)
         if p=='/api/update/status': return self.reply(updater.status())
         if p=='/api/update/check':
-            try: return self.reply(updater.release('0.5.9'))
+            try: return self.reply(updater.release('0.6.0'))
             except Exception as e: return self.reply({'error':'GitHub release check failed: '+str(e)},503)
         if p=='/api/radar': return self.reply(radar.status())
         if p=='/api/radar/lookup':
             try: return self.reply(radar.lookup(q.get('hex',[''])[0].lower()))
             except ValueError as e: return self.reply({'error':str(e)},400)
         if p=='/api/radar/history': return self.reply(radar.history())
+        if p=='/api/radar/trail':
+            try: return self.reply(radar.saved_trail(q.get('hex',[''])[0]))
+            except ValueError as e: return self.reply({'error':str(e)},400)
+        if p=='/api/radar/daily': return self.reply(radar.daily())
+        if p=='/api/intelligence':
+            try: return self.reply(intel_report(int(q.get('hours',['24'])[0])))
+            except ValueError as e: return self.reply({'error':str(e)},400)
+        if p=='/api/backups': return self.reply(backup_list())
+        if p=='/api/backup/download':
+            name=q.get('name',[''])[0]
+            if not re.fullmatch(r'signals-\d{8}-\d{6}-\d{6}\.db',name): return self.reply({'error':'Invalid backup name'},400)
+            try:
+                with (DATA/'database-backups'/name).open('rb') as f:
+                    self.send_response(200);self.send_header('Content-Type','application/octet-stream');self.send_header('Content-Disposition','attachment; filename="'+name+'"');self.send_header('Content-Length',str(os.fstat(f.fileno()).st_size));self.send_header('Cache-Control','no-store');self.end_headers();shutil.copyfileobj(f,self.wfile)
+            except FileNotFoundError: return self.reply({'error':'Backup not found'},404)
+            return
         if p=='/api/status': return self.reply(get_status())
         if p=='/api/spectrum':
             with LOCK: frame=dict(latest)
@@ -736,7 +848,7 @@ class Handler(BaseHTTPRequestHandler):
                 with LOCK:
                     if state['mode']!='idle': raise ValueError('Stop scanning, listening or radar first')
                     if not Path('/etc/systemd/system/signalhunter-update.path').is_file(): raise ValueError('Update service is not installed; run setup-updater.sh')
-                    updater.queue(str(body['version']),'0.5.9')
+                    updater.queue(str(body['version']),'0.6.0')
                 return self.reply({'ok':True},202)
             if updater.pending(): return self.reply({'error':'Software update in progress'},409)
             if p=='/api/radar/start':
@@ -765,6 +877,9 @@ class Handler(BaseHTTPRequestHandler):
             elif p=='/api/live/squelch':
                 live.set_squelch(str(body['token']),float(body['threshold']))
             elif p=='/api/maintenance': return self.reply(maintain())
+            elif p=='/api/backup/create':
+                try: return self.reply({'name':create_backup()})
+                except (OSError,sqlite3.Error,RuntimeError) as e: return self.reply({'error':str(e)},503)
             elif p=='/api/signal/rds':
                 try: return self.reply({'rds':manual_rds(int(body['hz']),float(body['gain']))})
                 except (OSError,RuntimeError,subprocess.TimeoutExpired) as e: return self.reply({'error':str(e)},503)
@@ -830,4 +945,5 @@ if __name__=='__main__':
             p=json.loads(previous['params'])
             if p.get('resume') and p.get('smart') and p.get('duration')==0 and not updater.pending(): start_scan(p)
         except (ValueError,OSError,TypeError): pass
+    threading.Thread(target=daily_backup_worker,daemon=True).start()
     ThreadingHTTPServer(('0.0.0.0',int(os.environ.get('PORT','8080'))),Handler).serve_forever()

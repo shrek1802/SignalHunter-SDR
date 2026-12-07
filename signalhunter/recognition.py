@@ -55,7 +55,15 @@ def classify(raw, hz, center, bandwidth, rate=RATE):
         label='Angle modulation / audio or data'; reason='Frequency or phase varies with relatively steady amplitude; FM voice and digital modulation can look similar.'; mode='FM candidate'
     elif low<high*.65:
         label='Amplitude variation / audio or data'; reason='Amplitude varies; AM, ASK and interference remain possible.'; mode='AM / ASK candidate'
-    return {'label':label,'confidence':confidence,'reason':reason,'mode':mode,'relative_snr':round(float(ratio),1),'duty':round(duty*100,1),'deviation_khz':round(dev/1000,2),'channel_khz':round(half*2/1000,1),'envelope':[round(float(x/max(high,1e-9)),3) for chunk in np.array_split(envelope,100) for x in [np.mean(chunk)]], 'sample_seconds':round(len(a)/rate,2),'clip_percent':round(clip_percent,3)}
+    # Descriptive physical-layer candidates only; no symbol or message decoding.
+    candidate='Uncertain'
+    if ratio>=8 and clip_percent<.5:
+        if label=='Likely broadcast audio': candidate='WFM candidate'
+        elif label=='Likely carrier': candidate='Unmodulated carrier candidate'
+        elif duty<.92 and low<high*.25 and duty>.03: candidate='OOK / ASK or switched transmission candidate'
+        elif dev>1500 and low>high*.5: candidate='FM / FSK / phase modulation candidate'
+        elif low<high*.65: candidate='AM / ASK candidate'
+    return {'modulation_candidate':candidate,'label':label,'confidence':confidence,'reason':reason,'mode':mode,'relative_snr':round(float(ratio),1),'duty':round(duty*100,1),'deviation_khz':round(dev/1000,2),'channel_khz':round(half*2/1000,1),'envelope':[round(float(x/max(high,1e-9)),3) for chunk in np.array_split(envelope,100) for x in [np.mean(chunk)]], 'sample_seconds':round(len(a)/rate,2),'clip_percent':round(clip_percent,3)}
 
 
 def select_gain(trials):

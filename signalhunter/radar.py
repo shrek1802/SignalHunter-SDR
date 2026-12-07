@@ -96,9 +96,10 @@ class Radar:
         self.config=data/'radar-location.json'; self.location=None
         try: self.location=json.loads(self.config.read_text())
         except (OSError,ValueError): pass
-        self.lookup_lock=threading.Lock(); self.stop=threading.Event(); self.process=None; self.reception=None; self.reception_at=None; self.frame={'aircraft':[],'messages':0,'rate':0,'range':None,'unique':0,'updated':None}; self.trails={}; self.last_store=0; self.last_messages=None; self.saved=set(); self.unique=set(); self.max_range=None
+        self.lookup_lock=threading.Lock(); self.stop=threading.Event(); self.process=None; self.reception=None; self.reception_at=None; self.frame={'aircraft':[],'messages':0,'rate':0,'range':None,'unique':0,'updated':None}; self.trails={}; self.last_store=0; self.last_messages=None; self.saved=set(); self.track_session=str(time.time_ns()); self.unique=set(); self.max_range=None
         with sqlite3.connect(db,timeout=10) as c:
             c.execute('CREATE TABLE IF NOT EXISTS aircraft_history(hex TEXT PRIMARY KEY, flight TEXT, first_seen TEXT, last_seen TEXT, altitude TEXT, speed REAL, distance REAL)')
+            c.executescript('''CREATE TABLE IF NOT EXISTS aircraft_points(hex TEXT NOT NULL,session TEXT NOT NULL,seen INTEGER NOT NULL,lat REAL NOT NULL,lon REAL NOT NULL,altitude REAL,speed REAL,distance REAL,PRIMARY KEY(hex,session,seen));CREATE INDEX IF NOT EXISTS aircraft_points_seen ON aircraft_points(seen);''')
     def lookup_postcode(self,body):
         code=re.sub(r'\s+', '', str(body.get('postcode','')).upper())
         if not re.fullmatch(r'[A-Z]{1,2}[0-9][0-9A-Z]?[0-9][A-Z]{2}|GIR0AA',code):
@@ -132,7 +133,7 @@ class Radar:
         if not self.binary.is_file() or not os.access(self.binary,os.X_OK): raise ValueError('readsb is missing; run bash prepare-radar.sh')
         with self.lock:
             if self.state['mode']!='idle': raise ValueError('Receiver busy. Stop scanning or listening first.')
-            self.stop.clear(); self.reception=None; self.reception_at=None; self.trails={}; self.unique=set(); self.last_messages=None; self.max_range=None; self.last_store=0; self.saved=set()
+            self.stop.clear(); self.reception=None; self.reception_at=None; self.trails={}; self.unique=set(); self.last_messages=None; self.max_range=None; self.last_store=0; self.saved=set(); self.track_session=str(time.time_ns())
             self.frame={'aircraft':[],'messages':0,'rate':0,'range':None,'unique':0,'updated':None}
             self.state.update(mode='radar',message='Starting ADS-B receiver',error=None,started=time.time())
             threading.Thread(target=self.worker,args=(gain,self.location),daemon=True).start()
@@ -162,6 +163,8 @@ class Radar:
             with sqlite3.connect(self.db,timeout=10) as c:
                 for a in aircraft:
                     s=stamp(); c.execute('''INSERT INTO aircraft_history VALUES(?,?,?,?,?,?,?) ON CONFLICT(hex) DO UPDATE SET flight=CASE WHEN excluded.flight='' THEN flight ELSE excluded.flight END,last_seen=excluded.last_seen,altitude=excluded.altitude,speed=excluded.speed,distance=CASE WHEN excluded.distance IS NULL THEN distance WHEN distance IS NULL THEN excluded.distance ELSE max(distance,excluded.distance) END''',(a['hex'],a['flight'],s,s,str(a['alt_baro'] or ''),a['gs'],a['distance']))
+                    if number(a.get('lat')) and number(a.get('lon')) and number(a.get('seen_pos')) and a['seen_pos']<=15:
+                        c.execute('INSERT OR IGNORE INTO aircraft_points VALUES(?,?,?,?,?,?,?,?)',(a['hex'],self.track_session,int(t-a['seen_pos']),a['lat'],a['lon'],a['alt_baro'] if number(a['alt_baro']) else None,a['gs'] if number(a['gs']) else None,a['distance']))
             self.last_store=t; self.saved.update(a['hex'] for a in aircraft)
         with self.lock: self.frame={'aircraft':aircraft,'messages':messages,'rate':rate,'range':self.max_range,'unique':len(self.unique),'updated':stamp()}
     def worker(self,gain,loc):
@@ -215,6 +218,18 @@ class Radar:
         if not self.lookup_lock.acquire(blocking=False): raise ValueError('Another aircraft lookup is running; try again')
         try: return aircraft_metadata(hexcode,callsign)
         finally: self.lookup_lock.release()
+    def saved_trail(self,hexcode):
+        if not re.fullmatch(r'~?[0-9a-f]{6}',hexcode): raise ValueError('Invalid aircraft address')
+        with sqlite3.connect(self.db,timeout=10) as c:
+            session=c.execute('SELECT session FROM aircraft_points WHERE hex=? ORDER BY seen DESC LIMIT 1',(hexcode,)).fetchone()
+            if not session:return {'hex':hexcode,'points':[]}
+            pts=c.execute('SELECT lat,lon,altitude,seen,speed FROM aircraft_points WHERE hex=? AND session=? ORDER BY seen DESC LIMIT 2000',(hexcode,session[0])).fetchall()
+            # Split after long reception gaps; do not draw an invented connection.
+            return {'hex':hexcode,'points':list(reversed(pts))}
+    def daily(self):
+        with sqlite3.connect(self.db,timeout=10) as c:
+            c.row_factory=sqlite3.Row
+            return [dict(r) for r in c.execute("SELECT date(seen,'unixepoch') AS day,count(DISTINCT hex) AS aircraft,count(*) AS points,max(distance) AS range FROM aircraft_points WHERE seen>=? GROUP BY day ORDER BY day DESC",(int(time.time())-7*86400,))]
     def history(self):
         with sqlite3.connect(self.db,timeout=10) as c:
             c.row_factory=sqlite3.Row; return [dict(r) for r in c.execute('SELECT * FROM aircraft_history ORDER BY last_seen DESC LIMIT 500')]
