@@ -1,0 +1,46 @@
+name: RC30 preview feedback
+description: Report a reproducible bug or hardware test result
+title: "[RC30] "
+body:
+  - type: markdown
+    attributes:
+      value: "Please remove passwords, exact location, network names and other private information. For security issues, see SECURITY.md."
+  - type: input
+    id: version
+    attributes:
+      label: SignalHunter version
+      placeholder: v1.0.0-RC30
+    validations:
+      required: true
+  - type: input
+    id: hardware
+    attributes:
+      label: Hardware and receiver
+      placeholder: Raspberry Pi 4, RAM, SDR model, antenna type
+    validations:
+      required: true
+  - type: dropdown
+    id: result
+    attributes:
+      label: Result
+      options:
+        - Bug or failure
+        - Successful hardware test
+        - No signal available / untested
+        - Suggestion
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Feature, steps and observed result
+      description: Include expected behaviour, actual behaviour and redacted diagnostic details if useful.
+    validations:
+      required: true
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Privacy
+      options:
+        - label: I have removed credentials and other private information.
+          required: true
