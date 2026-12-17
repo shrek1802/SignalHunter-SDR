@@ -1,0 +1,55 @@
+# SignalHunter OS RC30 — installation guide
+
+> Preview preparation: the public RC30 image and supported installer are not yet available. This guide describes the currently tested installation flow. Do not substitute a private image or an unverified installer.
+
+## Before you start
+
+- Raspberry Pi 4 with a suitable power supply and compatible RTL-SDR USB receiver.
+- Spare microSD or compatible USB SSD/M.2 boot media; 16 GB or larger recommended.
+- A computer with enough free space for the compressed download and an 8 GiB expanded image.
+- A trusted private network. Ethernet is useful for first boot; Wi-Fi can be configured during media setup.
+- A compatible USB 3 data cable/port for faster transfers.
+
+**Back up any existing media. Flashing permanently erases the selected device.** Keep your working installation separate until the preview has been tested.
+
+## Verify the download
+
+The public preview will be distributed through [official GitHub Releases](https://github.com/shrek1802/SignalHunter-SDR/releases). Download the image and its matching checksum into the same directory. On Linux:
+
+```bash
+sha256sum -c SignalHunter-OS-v1.0.0-RC30-arm64.img.xz.sha256
+xz -t SignalHunter-OS-v1.0.0-RC30-arm64.img.xz
+```
+
+Stop if the checksum or archive test fails. A checksum checks integrity; obtain both files from the official release.
+
+## Flash and configure
+
+Use the installer or media setup method explicitly supplied with the public preview once available. Do not assume an arbitrary image writer configures the Raspberry Pi OS account and network correctly.
+
+The current validated private-test path uses the Linux Universal Installer:
+
+1. Import the verified RC30 image.
+2. Select the spare media. Check its model, capacity and device identity carefully.
+3. Enter hostname, Linux maintenance account and network details. Current installer Linux usernames must be lowercase; choose a unique password. The Linux account is separate from the SignalHunter web account.
+4. SSH is optional; leave it disabled unless needed. If enabled, key authentication is preferred where configured. Use a trusted LAN only.
+5. Review the exact target and settings, then confirm the destructive operation.
+6. Allow the full write, readback, configuration verification and unmount to finish. Keep full readback enabled for preview testing.
+
+If the write and readback are both around 30–45 MB/s, check whether the SSD adapter is connected at USB 2.0 speed. Do not unplug or change the cable during installation.
+
+## First boot
+
+1. Connect the configured media to the Pi and power it on. Allow first-boot setup to finish.
+2. On another device on the same trusted private network, open `http://signalhunter.local:8080` (or use the hostname you selected). If name resolution fails, find its IP in the router's device list and open `http://PI-IP:8080`.
+3. The branded welcome page asks you to create a web administrator account. This is separate from the Linux/SSH account. Complete it promptly on an isolated or trusted network; anyone who can reach the unconfigured welcome page may create the first account.
+4. Sign in and check Receiver & Hardware. Attach a compatible receiver and antenna.
+5. Start with one receiver mode at a time. Stop it before changing modes.
+
+Keep passwords unique, preferably 12 characters or more, and never expose the unencrypted HTTP interface to the internet.
+
+## Upgrades and rollback
+
+This is a fresh OS installation, not a legacy ZIP update. Keep the old media and backups intact. The image's in-app package installation and automatic app-update service are deliberately not enabled; version checks and appropriate offline maintenance guidance may still be available. Reflash a spare drive for future image previews unless a documented supported upgrade is released.
+
+See [testing and limitations](TESTING.md), [security](../../SECURITY.md) and [support](../../SUPPORT.md).
