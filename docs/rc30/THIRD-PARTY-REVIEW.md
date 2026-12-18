@@ -58,6 +58,18 @@ Native source archive SHA-256 observed in the image:
 
 Presence and hashes do not establish archive contents or complete corresponding source. The Connect Lite copyright-file hash matches the earlier captured notice. Firmware package ownership now distinguishes `bluez-firmware` from `firmware-nonfree`: legacy `BCM2033-FW.bin` and `BCM2033-MD.hex` require review of the specific BCM-LEGAL arrangement, rather than applying generic firmware-nonfree pattern matches. Review optional legacy/unused components and whether a new image should omit them or let users obtain them independently from the original provider.
 
+## Native decoder archive content inspection (18 December 2026)
+
+An owner-supplied archive of the installed Pi's three source archives and three revision records was inspected. All six SHA-256 digests match the pristine RC30 image inventory. The three inner tar archives also record the exact expected Git commit in their global PAX comment. Read-only inspection, not compilation or an independent Git tree comparison:
+
+| Archive | Regular files | Licence and build evidence |
+| --- | ---: | --- |
+| readsb | 138 | `LICENSE`, GPLv3 `COPYING`, Debian copyright, compatibility licence files, Makefile and C sources |
+| rtl_ais | 39 | GPL-2.0-or-later notice in `LICENCE`, Debian copyright, Makefiles and C sources; supply full applicable GPL text |
+| radiosonde_auto_rx | 220 | GPLv3 `LICENSE`, Makefiles for native utilities, C/Python sources and dependency list; full archive also contains vendored minified web libraries, fonts and artwork requiring component-level notices and applicable source review |
+
+No ELF executables or tar links were detected within these three inner archives. Verification establishes byte-for-byte identity with what is shipped, not every downstream licence condition or full corresponding-source coverage. Retain exact relevant downstream build scripts, flags, modifications and dependency/source notices; confirm which native executables were built and installed. Review unrelated vendored assets in the full upstream archive before redistributing it, or use a carefully documented native-only source bundle in a new build if appropriate.
+
 ## Status
 
 Source recipe reviewed; owner-supplied exact-image inventory inspected; 551 exact source/version pairs collected (verification qualifications above); regular firmware ownership mapped. Source archive redistribution review, boot provenance, data rights, online service policies, and hardware/security acceptance remain open. [Reference-data review](DATA-SOURCES.md). No change to application code, image assets or release publication status was made in this review.
