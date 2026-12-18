@@ -10,7 +10,8 @@
   <a href="https://github.com/shrek1802/SignalHunter-SDR/releases">Downloads</a> ·
   <a href="docs/rc30/INSTALL.md">Installation</a> ·
   <a href="docs/rc30/RELEASE-NOTES.md">What's new</a> ·
-  <a href="SUPPORT.md">Help &amp; feedback</a>
+  <a href="SUPPORT.md">Help &amp; feedback</a> ·
+  <a href="CONTRIBUTING.md">Contribute</a>
 </p>
 
 ---
@@ -64,7 +65,13 @@ SignalHunter is designed for local, receive-only operation. Use it only for publ
 
 ## Older releases
 
-The older application ZIP releases and their existing installation/update instructions are retained. For those versions only, extract the matching official ZIP on Raspberry Pi OS Lite, enter the `signalhunter` directory and run `bash install.sh` as a normal user (not root); use `bash update.sh` only for a documented compatible upgrade. Existing legacy in-app updates remain separate from the RC30 OS image. See [legacy application notes](signalhunter/README.md) and [V0.7.0 verification](verification-v0.7.0.md). Do not install RC30 over an older version using its ZIP updater. The public repository is the download, documentation and feedback home; the RC30 development source is not being published.
+The older application ZIP releases and their existing installation/update instructions are retained. For those versions only, extract the matching official ZIP on Raspberry Pi OS Lite, enter the `signalhunter` directory and run `bash install.sh` as a normal user (not root); use `bash update.sh` only for a documented compatible upgrade. Existing legacy in-app updates remain separate from the RC30 OS image. See [legacy application notes](signalhunter/README.md) and [V0.7.0 verification](verification-v0.7.0.md). Do not install RC30 over an older version using its ZIP updater. This public repository is the download, documentation and community contribution home. A reviewed RC30 source snapshot is planned; the private development history will remain separate.
+
+## Open source and contributions
+
+SignalHunter's original project-owned software code is licensed under [GNU GPL v3](LICENSE) (GPL-3.0-only). See [licensing scope and third-party notices](LICENSING.md). Third-party components, branding and reference datasets retain their separate terms. The RC30 source snapshot is being prepared and is not yet available here.
+
+We welcome bug reports, documentation, receiver test results and improvements. Read the [contributing guide](CONTRIBUTING.md) before submitting changes.
 
 ## Feedback
 
