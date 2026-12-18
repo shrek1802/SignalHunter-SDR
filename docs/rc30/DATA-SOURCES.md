@@ -23,6 +23,16 @@ UK catalogue: 91,792 records. Satellite catalogue: 1,705 records. Combined: 93,4
 
 These are reference records, not proof of active transmissions, real-time aircraft positions or authorised reception. No provider endorsement is implied.
 
+## Follow-up source-tree review (18 December 2026)
+
+- The checked RC30 tree contains the complete satellite reference CSV, including the 11 curated entries. No per-entry source URL or provenance field is present. The UK CSV also lacks a per-entry source URL; its statutory rows carry allocation labels rather than original documents. The `uk_reference.py` code references Ofcom UK FAT, mobile allocations, radio transmitter data and RSGB band plans, but that does not establish the provenance of every CSV row.
+- Both copies of the bundled Ofcom FAT JSON must retain the embedded permission/notice and disclaimer. The inspected data copy is dated 21 July 2026. Its terms permit reproduction and modification subject to notice retention, while separately reserving third-party component terms. [Ofcom UK FAT](https://www.ofcom.org.uk/spectrum/frequencies/uk-fat).
+- Separate bundled VHF, MF and DAB transmitter CSVs are not counted in the table above. The importer uses an OGL v3 attribution string; the [provider's download page](https://www.ofcom.org.uk/tv-radio-and-on-demand/coverage-and-transmitters/radio-tech-parameters) identifies these datasets but the page reviewed does not explicitly display OGL terms. Confirm the original applicable licence before relying on that string. [OGL v3 text](https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/).
+- Scan presets also cite UK FAT, Ofcom broadcast/DTT/CB/SRD, ITU BS.1660, RSGB and AMSAT. Confirm they are independently compiled factual settings rather than copied protected tables/text.
+- Accuracy: the curated ISS entry conflates SSTV with the cross-band repeater, and lists a fixed APRS downlink as active. The [ARISS current station status](https://www.ariss.org/current-status-of-iss-stations.HTML) distinguishes these services and frequencies, which can change. Review the curated records and label status as reference rather than confirmed current activity before a new image build.
+
+No data files have been altered or published as part of this documentation update.
+
 ## Before publishing
 
 - Match the bundled CSV, database and auxiliary data files to the exact RC30 image and record checksums, upstream versions, source URLs and import/normalisation steps.
