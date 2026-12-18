@@ -42,6 +42,22 @@ The locally calculated compressed-image SHA-256 in the submitted audit matches t
 
 The correct next step is to obtain the exact package source files and build materials, rather than merely link to latest upstream repositories. See [Raspberry Pi software sources](https://www.raspberrypi.com/documentation/computers/software-sources.html) and [Debian redistribution guidance](https://www.debian.org/CD/vendors/legal). Keep the image in draft while availability, data rights, firmware conditions and outstanding acceptance checks are resolved.
 
+## Supplemental source and firmware inspection (18 December 2026)
+
+The owner reports 547 exact source-version downloads checked against signed APT source indexes, two Debian security source versions recovered and checked against published hashes (Samba and Shadow), and two Raspberry Pi source versions recovered from the official archive (BlueZ and NetworkManager). The latter two have matching descriptor payload checksums. BlueZ has a good cryptographic signature with unconfirmed signer identity; the NetworkManager signing key remains unavailable. This accounts for 551 of 552 exact source-version pairs. Raspberry Pi Connect Lite 2.16.0 remains the missing pair; its captured notice lists BSD-2-Clause, BSD-3-Clause, MIT and Apache-2.0 terms. Review full notices, any applicable NOTICE and embedded dependency terms before treating source delivery as unnecessary. Do not make a blanket redistribution claim for all collected archives, especially source bundles that contain additional non-free firmware not shipped in the image.
+
+The supplemental inventory contains 1,417 paths: 721 regular firmware files and 247 firmware symlinks, 441 boot-partition files, six native decoder source/commit files and two Connect Lite documentation files. All regular firmware paths have a recorded binary package owner; three symlinks point to `/etc/alternatives` and lack direct package ownership. Boot-partition paths have no direct ownership matches in the inventory; 387 DTBO overlays, 24 DTBs, two kernel images, two initramfs files and proprietary boot components are present. Retain and verify the actual boot licence, compare boot files and firmware with exact upstream binaries/build outputs, and confirm generated-file provenance. The packaged source for Linux is `1:6.18.65-1+rpt1`.
+
+Native source archive SHA-256 observed in the image:
+
+| Archive | SHA-256 |
+| --- | --- |
+| `readsb.tar.gz` | `faab437fedbe62223bdaef0dbae47ade9875fb7a820fbf48b082a468a31f793d` |
+| `rtl_ais.tar.gz` | `9188cc7e85293814eaee1bab2ed82ef62ff812ccfd29e8c77084a5464ebe3a54` |
+| `radiosonde_auto_rx.tar.gz` | `ce51783cbc405df2b58ba38f7b8529538799e5c5babdea66ddc3ba8551d264cb` |
+
+Presence and hashes do not establish archive contents or complete corresponding source. The Connect Lite copyright-file hash matches the earlier captured notice. Firmware package ownership now distinguishes `bluez-firmware` from `firmware-nonfree`: legacy `BCM2033-FW.bin` and `BCM2033-MD.hex` require review of the specific BCM-LEGAL arrangement, rather than applying generic firmware-nonfree pattern matches. Review optional legacy/unused components and whether a new image should omit them or let users obtain them independently from the original provider.
+
 ## Status
 
-Source recipe reviewed; owner-supplied exact-image inventory inspected; complete source availability, firmware mapping, data provenance, service policy, and hardware/security acceptance remain open. [Reference-data review](DATA-SOURCES.md). No change to application code, image assets or release publication status was made in this review.
+Source recipe reviewed; owner-supplied exact-image inventory inspected; 551 exact source/version pairs collected (verification qualifications above); regular firmware ownership mapped. Source archive redistribution review, boot provenance, data rights, online service policies, and hardware/security acceptance remain open. [Reference-data review](DATA-SOURCES.md). No change to application code, image assets or release publication status was made in this review.
