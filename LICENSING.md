@@ -17,6 +17,8 @@ Software and data in the OS image retain their own terms. In particular:
 
 A complete licence and corresponding-source availability review against the exact image, as well as a reference-data provenance review, is required before public OS distribution. This page is not a declaration that the draft image has been cleared for redistribution.
 
+See [RC30 third-party component review](docs/rc30/THIRD-PARTY-REVIEW.md) for build, firmware and online service findings.
+
 See [RC30 reference-data sources and reuse review](docs/rc30/DATA-SOURCES.md) for the provisional dataset inventory, provider credits and outstanding checks.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for community participation and [SECURITY.md](SECURITY.md) for security reporting.
