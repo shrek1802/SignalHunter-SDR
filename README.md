@@ -13,7 +13,7 @@
   <a href="#get-started--rc31-public-preview">Downloads</a> ·
   <a href="docs/rc31/INSTALL.md">Installation</a> ·
   <a href="docs/rc31/RELEASE-NOTES.md">What's New</a> ·
-  <a href="docs/rc30/SCREENSHOTS.md">Screenshots</a> ·
+  <a href="docs/rc31/SCREENSHOTS.md">Screenshots</a> ·
   <a href="SUPPORT.md">Support</a>
 </p>
 
@@ -23,30 +23,34 @@ SignalHunter SDR turns a Raspberry Pi and compatible software-defined radio into
 
 ## Get started — RC31 Public Preview
 
-**New: no custom OS image required.** Install on a fresh Raspberry Pi OS Lite 64-bit (Debian trixie) installation on a Raspberry Pi 4.
+**Install SignalHunter using a terminal on Raspberry Pi OS Lite 64-bit (Debian trixie).** The current release targets Raspberry Pi 4. You install Raspberry Pi OS yourself, then run the SignalHunter installation script.
 
 | Download | Purpose |
 | :--- | :--- |
-| [SignalHunter SDR RC31 — standalone installer & source ZIP](https://github.com/shrek1802/SignalHunter-SDR/releases/download/rc31-standalone-preview/SignalHunter-SDR-v1.0.0-RC31-Standalone.zip) | The application and installer; start here |
+| [SignalHunter SDR RC31 — application ZIP](https://github.com/shrek1802/SignalHunter-SDR/releases/download/rc31-standalone-preview/SignalHunter-SDR-v1.0.0-RC31-Standalone.zip) | Application source and installation script |
 | [SHA-256 checksum](https://github.com/shrek1802/SignalHunter-SDR/releases/download/rc31-standalone-preview/SignalHunter-SDR-v1.0.0-RC31-Standalone.zip.sha256) | Verify your download |
 
-[**Read the step-by-step installation guide**](docs/rc31/INSTALL.md) before running the installer. Use spare media, a compatible RTL-SDR dongle, appropriate antennas and a trusted LAN. Your Linux account is configured in Raspberry Pi Imager; SignalHunter asks for its own web account on first access.
+[**Read the step-by-step installation guide**](docs/rc31/INSTALL.md) before installing SignalHunter. Use spare media, a compatible RTL-SDR dongle, appropriate antennas and a trusted LAN. Your Linux account is configured in Raspberry Pi Imager; SignalHunter asks for its own web account on first access.
 
-### Quick install via SSH (curl)
+### Install using SSH or a local terminal
 
 Before installing, set up a **fresh Raspberry Pi OS Lite (64-bit, Debian trixie)** on a Raspberry Pi 4 using Raspberry Pi Imager. Enable SSH if you plan to connect remotely. Boot the Pi, connect over SSH or use its local terminal, and run the following commands as your own Linux user.
 
 **1. Download, verify and extract**
 
 ```bash
+base=https://github.com/shrek1802/SignalHunter-SDR
+release=rc31-standalone-preview
+file=SignalHunter-SDR-v1.0.0-RC31-Standalone.zip
+
 sudo apt-get update &&
 sudo apt-get install -y curl unzip &&
 mkdir "$HOME/signalhunter-rc31" &&
 cd "$HOME/signalhunter-rc31" &&
-curl -fL --retry 3 -O https://github.com/shrek1802/SignalHunter-SDR/releases/download/rc31-standalone-preview/SignalHunter-SDR-v1.0.0-RC31-Standalone.zip &&
-curl -fL --retry 3 -O https://github.com/shrek1802/SignalHunter-SDR/releases/download/rc31-standalone-preview/SignalHunter-SDR-v1.0.0-RC31-Standalone.zip.sha256 &&
-sha256sum -c SignalHunter-SDR-v1.0.0-RC31-Standalone.zip.sha256 &&
-unzip -q SignalHunter-SDR-v1.0.0-RC31-Standalone.zip -d source
+curl -fL --retry 3 -O "$base/releases/download/$release/$file" &&
+curl -fL --retry 3 -O "$base/releases/download/$release/$file.sha256" &&
+sha256sum -c "$file.sha256" &&
+unzip -q "$file" -d source
 ```
 
 The download must report `OK` before you continue. The folder must not already exist; use a fresh folder if you have previously downloaded the files. SHA-256 checks download integrity, not an independent publisher signature.
@@ -73,16 +77,16 @@ Visit `http://<your-pi-hostname>.local:8080` or `http://<your-pi-ip>:8080` in a 
 
 ### New in RC31
 
-- Standalone installation with fixed common RTL-SDR permissions.
+- Script-based installation with refreshed common RTL-SDR USB permissions.
 - Uniform start/stop controls across receiver workspaces.
 - Lock and sign out are separate; server-side tasks can continue while locked.
 - Confirmed host power controls and new update progress interface.
 
-**Preview limitations:** public web-triggered installation is deliberately disabled while recovery and real GitHub update delivery are being validated. The maintainer tested the earlier standalone install, the receiver controls, reboot, lock during an active scan, and a private local updater rehearsal on a Pi 4. This is not a fully validated production release.
+**Preview limitations:** public web-triggered installation is deliberately disabled while recovery and real GitHub update delivery are being validated. See the [RC31 testing guide](docs/rc31/TESTING.md) for the maintainer's test evidence and remaining hardware checks.
 
 ![Aircraft Radar showing locally received ADS-B aircraft, selectable map contacts and decoder activity](docs/assets/rc30/aircraft-radar.png)
 
-*Genuine RC30 development capture: local ADS-B reception. The aircraft positions and activity shown are historical, not a live feed.*
+*Actual development capture: local ADS-B reception. The aircraft positions and activity shown are historical, not a live feed.*
 
 ## Explore the workspaces
 
@@ -116,9 +120,9 @@ These are software capabilities, not a promise that every signal will be availab
 | :---: | :---: |
 | [![APRS Radar ready for reception](docs/assets/rc30/aprs-radar.png)](docs/assets/rc30/aprs-radar.png) | [![SSTV receiver and empty image gallery](docs/assets/rc30/sstv-images.png)](docs/assets/rc30/sstv-images.png) |
 
-*Actual RC30 interface on the maintainer's fresh installation. These particular workspaces were captured in standby, before local reception.*
+*Actual application screenshots, captured in standby before local reception.*
 
-[View the full-size screenshot gallery](docs/rc30/SCREENSHOTS.md), including satellite orbital tracks.
+[View the full-size screenshot gallery](docs/rc31/SCREENSHOTS.md), including satellite orbital tracks.
 
 ## What SignalHunter does not do
 
@@ -131,9 +135,9 @@ These are software capabilities, not a promise that every signal will be availab
 
 ## Reference data and online services
 
-The public-preview candidate includes a reduced UK reference directory (1,068 records) and 1,705 satellite transmitter reference entries. The earlier full Ofcom WTR licence-holder dataset (90,724 records) is excluded; personal CSV import remains available. References are not confirmed frequencies or live signals.
+RC31 includes 1,068 UK reference records and 1,705 satellite transmitter reference entries. Personal CSV import allows you to add your own reference records. The full Ofcom WTR licence-holder dataset is not bundled. References are not confirmed frequencies or live signals.
 
-Some optional services — maps, orbital data, online balloon reports, aircraft photos and routes, and location lookup — need internet connectivity. Local reception and saved observations are separate. See [data sources](docs/rc30/DATA-SOURCES.md) and [third-party review](docs/rc30/THIRD-PARTY-REVIEW.md).
+Some optional services — maps, orbital data, online balloon reports, aircraft photos and routes, and location lookup — need internet connectivity. Local reception and saved observations are separate. See [data sources](docs/rc31/DATA-SOURCES.md) and [licensing and notices](LICENSING.md).
 
 ## Documentation
 
@@ -141,17 +145,17 @@ Some optional services — maps, orbital data, online balloon reports, aircraft 
 | :--- | :--- |
 | [Installation](docs/rc31/INSTALL.md) | Prepare Raspberry Pi OS Lite, verify and install |
 | [Release notes](docs/rc31/RELEASE-NOTES.md) | RC31 highlights, changes and known limitations |
-| [RC30 historical testing](docs/rc30/TESTING.md) | Feature checks, hardware evidence and diagnostics |
+| [Testing and feedback](docs/rc31/TESTING.md) | Current preview checks and reporting guide |
 | [Security](SECURITY.md) | Use on a trusted LAN; do not expose the HTTP interface to the internet |
 | [Licensing](LICENSING.md) | Project code licence and separate third-party terms |
 | [Contributing](CONTRIBUTING.md) | Community improvements and feedback |
 | [Support](SUPPORT.md) | Reporting issues without sharing private data |
 
-The existing RC30 screenshots show genuine earlier development captures. Current RC31 controls may differ slightly. The RC31 release ZIP is the reviewed standalone source snapshot; the older repository tree and automatic GitHub source archives are not the current installer.
+Screenshots show real development and preview sessions; some controls may differ in RC31. Use the official release ZIP rather than GitHub's automatically generated source archives.
 
 ## Open source & community
 
-SignalHunter's original project-owned software is licensed under [GNU GPL v3](LICENSE) (GPL-3.0-only). The RC31 standalone ZIP contains the current application and installer source. Third-party resources keep their own licences and terms. The private development history remains separate. No custom OS image or compiled upstream decoder is distributed in this release.
+SignalHunter's original project-owned software is licensed under [GNU GPL v3](LICENSE) (GPL-3.0-only). The RC31 application ZIP contains the corresponding application source and installation script. Third-party resources keep their own licences and terms. The private development history remains separate. No custom OS image or compiled upstream decoder is distributed in this release.
 
 Contributions are welcome — hardware test reports, bug fixes, documentation, new decoder suggestions and improvements.
 
