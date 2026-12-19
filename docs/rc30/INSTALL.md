@@ -1,6 +1,6 @@
 # SignalHunter OS RC30 — installation guide
 
-> Preview preparation: the public RC30 image and supported installer are not yet available. This guide describes the currently tested installation flow. Do not substitute a private image or an unverified installer.
+> RC30 is a published public preview, not a stable release. Use the [official RC30 downloads](https://github.com/shrek1802/SignalHunter-SDR/releases/tag/os-rc30-public-preview-bdf46b4) and matching checksums. Do not substitute a private image or an unverified installer.
 
 ## Before you start
 
@@ -14,7 +14,7 @@
 
 ## Verify the download
 
-The public preview will be distributed through [official GitHub Releases](https://github.com/shrek1802/SignalHunter-SDR/releases). Download the image and its matching checksum into the same directory. On Linux:
+The public preview is distributed through [official GitHub Releases](https://github.com/shrek1802/SignalHunter-SDR/releases). Download the image and its matching checksum into the same directory. On Linux:
 
 ```bash
 sha256sum -c SignalHunter-OS-v1.0.0-RC30-arm64.img.xz.sha256
@@ -25,9 +25,16 @@ Stop if the checksum or archive test fails. A checksum checks integrity; obtain 
 
 ## Flash and configure
 
-Use the installer or media setup method explicitly supplied with the public preview once available. Do not assume an arbitrary image writer configures the Raspberry Pi OS account and network correctly.
+Use the installer supplied with the public preview. Do not assume an arbitrary image writer configures the Raspberry Pi OS account and network correctly.
 
-The current private-test path uses the RC30 Linux Qt installer candidate. The network-repair correction has been tested by the maintainer but the final public installer has not yet been packaged or qualified. Use only the version identified in the eventual release notes.
+On a compatible Debian/Ubuntu Linux desktop, download the [RC30 installer package](https://github.com/shrek1802/SignalHunter-SDR/releases/download/os-rc30-public-preview-bdf46b4/SignalHunter-OS-Installer-RC30-Linux.deb) and [its checksum](https://github.com/shrek1802/SignalHunter-SDR/releases/download/os-rc30-public-preview-bdf46b4/SignalHunter-OS-Installer-RC30-Linux.deb.sha256) into the same directory. Verify and install:
+
+```bash
+sha256sum -c SignalHunter-OS-Installer-RC30-Linux.deb.sha256
+sudo apt install ./SignalHunter-OS-Installer-RC30-Linux.deb
+```
+
+Launch SignalHunter OS Installer from the applications menu. The packaged installer has been launched on the maintainer's desktop; physical write testing of the package and no-SSH acceptance testing remain open. The network-only repair correction was tested separately.
 
 1. Import the verified RC30 image.
 2. Select the spare media. Check its model, capacity and device identity carefully.
@@ -50,7 +57,7 @@ Keep passwords unique, preferably 12 characters or more, and never expose the un
 
 ## Wi-Fi troubleshooting
 
-If the Pi does not appear in your router's client list, first check the configured network name, country and password. A Wi-Fi name missing just one character can prevent first boot from connecting. The RC30 installer repair feature is intended to change network settings without flashing the OS again. The corrected repair mode has been tested on the maintainer's media; use it only when supplied with the preview. Shut the Pi down safely before moving the media, select the correct existing SignalHunter drive, and keep existing SSH/account settings unchanged when repairing Wi-Fi alone.
+If the Pi does not appear in your router's client list, first check the configured network name, country and password. A Wi-Fi name missing just one character can prevent first boot from connecting. The RC30 installer repair feature is intended to change network settings without flashing the OS again. The corrected repair mode has been tested on the maintainer's media; use the corrected installer supplied with the preview. Shut the Pi down safely before moving the media, select the correct existing SignalHunter drive, and keep existing SSH/account settings unchanged when repairing Wi-Fi alone.
 
 If the Pi appears in the router but the browser cannot connect, verify that your device is on the same trusted LAN, not an isolated guest network. Try the Pi's router-assigned IP on port 8080. If SSH is enabled, a reflash can regenerate the server host key. Verify the new fingerprint through a trusted local console before replacing old client trust records.
 
