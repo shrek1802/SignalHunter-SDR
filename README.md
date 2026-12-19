@@ -107,15 +107,17 @@ Some optional services — maps, orbital data, online balloon reports, aircraft 
 | [Contributing](CONTRIBUTING.md) | Community improvements and feedback |
 | [Support](SUPPORT.md) | Reporting issues without sharing private data |
 
-Older official ZIP releases remain available for their documented versions. See the [legacy application README](signalhunter/README.md). Do not use the legacy updater to install RC30.
+Older ZIP releases have been retired from the public releases list. Historical documentation is retained in the [legacy application README](signalhunter/README.md). Do not use the legacy updater to install RC30.
 
 ## Open source & community
 
-SignalHunter's original project-owned software is licensed under [GNU GPL v3](LICENSE) (GPL-3.0-only). A reviewed corresponding RC30 source snapshot and applicable third-party source materials are being prepared for distribution; the private development history is separate. Software, firmware, datasets and branding have their own applicable terms; the entire OS image is not covered by a single GPL licence.
+SignalHunter's original project-owned software is licensed under [GNU GPL v3](LICENSE) (GPL-3.0-only). The RC30 application, installer, OS build kit and collected third-party source archives are staged in the release draft. See [licensing and source availability](LICENSING.md); the private development history is separate. Software, firmware, datasets and branding have their own applicable terms; the entire OS image is not covered by a single GPL licence.
 
 Contributions are welcome — hardware test reports, bug fixes, documentation, new decoder suggestions and improvements.
 
 Use [GitHub Issues](https://github.com/shrek1802/SignalHunter-SDR/issues) to report bugs and share ideas. Include your version, board, receiver and a description of what happened. Please redact network details, credentials, receiver locations and private telemetry.
+
+Raspberry Pi is a trademark of Raspberry Pi Ltd. SignalHunter is independent of and not endorsed by Raspberry Pi Ltd.
 
 **Always receive responsibly.** Use SignalHunter only for signals you are authorised to receive. Keep the web interface on a trusted private network and do not expose port 8080 to the internet.
 

@@ -6,7 +6,11 @@ This grant applies to that project-owned code; it does not purport to relicense 
 
 ## RC30 public source and image preparation
 
-The RC30 source snapshot is not yet published. It will be exported from the reviewed build commit, with private history, credentials, personal data and unrelated working files excluded. The existing public source is not the complete RC30 tree. The RC30 OS image remains a draft pending distribution and release validation.
+The RC30 source snapshot, installer source, OS build kit, distribution inventory and collected third-party sources have been staged as assets in the release draft for build commit `bdf46b44bce10ae7066f1397335f212fc9245906`. The existing public repository tree is not the complete RC30 tree. Private development history is not part of the source snapshot. The OS image and the staged assets are not yet publicly released.
+
+## Attribution and firmware
+
+Raspberry Pi is a trademark of Raspberry Pi Ltd. SignalHunter OS is an independent project based on Raspberry Pi OS Lite and Debian; no affiliation or endorsement is implied. The image retains the original Broadcom boot firmware notice at `/boot/firmware/LICENCE.broadcom`. Firmware remains subject to its own hardware-use and redistribution conditions and is not relicensed under GPL-3.0-only.
 
 Software and data in the OS image retain their own terms. In particular:
 
@@ -14,6 +18,10 @@ Software and data in the OS image retain their own terms. In particular:
 - The bundled readsb, rtl_ais and radiosonde_auto_rx decoder components retain their upstream licences. The private image build preserves their pinned upstream source archives.
 - Firmware may have hardware-use, attribution and redistribution conditions; its terms must be assessed separately.
 - Bundled map libraries and reference datasets require their own notices and permissions. Online metadata, photographs and maps are not granted a new licence by this project.
+
+## Staged source materials
+
+The release draft contains separate source downloads for the SignalHunter application, Linux installer and Debian installer packaging, the OS build kit, three native decoders, Debian main package sources, additional package sources, and the Vial-QMK keyboard firmware source candidate. A matching version and closely related upstream release history support the Vial-QMK revision selection; the precise binary build commit has not been independently established. All 551 package-version source sets were collected locally, of which 547 matched prior APT-index manifests and four matched descriptor payload hashes only; certain firmware archives remain held locally rather than being redistributed without review. These archives are not necessary to install the OS. The exact-image inventory and SHA-256 files document the staged build and source assets.
 
 A complete licence and corresponding-source availability review against the exact image, as well as a reference-data provenance review, is required before public OS distribution. This page is not a declaration that the draft image has been cleared for redistribution.
 
