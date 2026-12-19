@@ -13,4 +13,4 @@ SignalHunter SDR RC31 is an early receive-only preview for a trusted private net
 
 Please report sensitive vulnerabilities privately using GitHub's [security advisories](https://github.com/shrek1802/SignalHunter-SDR/security/advisories) if private reporting is available. If not, use a non-sensitive issue to request a private reporting channel; do not include exploitable details in a public issue.
 
-Use the current RC31 standalone preview. Public web-triggered installations are disabled pending recovery testing; no long-term security support commitment is made for the preview.
+Use the current RC31 public preview. Public web-triggered installations are disabled pending recovery testing; no long-term security support commitment is made for the preview.
