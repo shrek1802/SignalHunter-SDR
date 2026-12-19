@@ -1,7 +1,7 @@
 # Install SignalHunter SDR 1.0.0 RC31
 
 **Public preview — Raspberry Pi 4, Raspberry Pi OS Lite 64-bit (Debian trixie).**
-This is an application installer, not an OS image or an upgrade to previous SignalHunter installations.
+This installs the application using its included shell script on a fresh Raspberry Pi OS Lite system. It is not an in-place upgrade.
 
 ## 1. Prepare the Pi
 
@@ -12,14 +12,18 @@ Use spare media and Raspberry Pi Imager to install Raspberry Pi OS Lite (64-bit)
 Run these commands **on the Pi**, as your own Linux user:
 
 ```bash
+base=https://github.com/shrek1802/SignalHunter-SDR
+release=rc31-standalone-preview
+file=SignalHunter-SDR-v1.0.0-RC31-Standalone.zip
+
 sudo apt-get update &&
 sudo apt-get install -y curl unzip &&
 mkdir "$HOME/signalhunter-rc31" &&
 cd "$HOME/signalhunter-rc31" &&
-curl -fL --retry 3 -O https://github.com/shrek1802/SignalHunter-SDR/releases/download/rc31-standalone-preview/SignalHunter-SDR-v1.0.0-RC31-Standalone.zip &&
-curl -fL --retry 3 -O https://github.com/shrek1802/SignalHunter-SDR/releases/download/rc31-standalone-preview/SignalHunter-SDR-v1.0.0-RC31-Standalone.zip.sha256 &&
-sha256sum -c SignalHunter-SDR-v1.0.0-RC31-Standalone.zip.sha256 &&
-unzip -q SignalHunter-SDR-v1.0.0-RC31-Standalone.zip -d source
+curl -fL --retry 3 -O "$base/releases/download/$release/$file" &&
+curl -fL --retry 3 -O "$base/releases/download/$release/$file.sha256" &&
+sha256sum -c "$file.sha256" &&
+unzip -q "$file" -d source
 ```
 
 The download must report `OK` before you continue. The folder must not already exist; use a fresh folder if you have previously downloaded the files. SHA-256 checks download integrity, not an independent publisher signature.
@@ -53,4 +57,4 @@ Lock protects the web workspace while server-side tasks continue. Unlock with th
 - No dashboard: check your Pi's IP in the router; use the IP with port 8080.
 - Receiver unavailable: check `lsusb` and `sudo journalctl -u signalhunter.service -n 80 --no-pager`.
 - Installation error: retain the relevant terminal output, redact personal details and open an issue.
-- Do not use the older RC30 image installer or legacy update scripts inside the application source for this preview.
+- Use the installation script at the root of the official release ZIP, not any legacy scripts in the repository tree.
