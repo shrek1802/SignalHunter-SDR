@@ -30,7 +30,46 @@ SignalHunter SDR turns a Raspberry Pi and compatible software-defined radio into
 | [SignalHunter SDR RC31 — standalone installer & source ZIP](https://github.com/shrek1802/SignalHunter-SDR/releases/download/rc31-standalone-preview/SignalHunter-SDR-v1.0.0-RC31-Standalone.zip) | The application and installer; start here |
 | [SHA-256 checksum](https://github.com/shrek1802/SignalHunter-SDR/releases/download/rc31-standalone-preview/SignalHunter-SDR-v1.0.0-RC31-Standalone.zip.sha256) | Verify your download |
 
-[**Read the step-by-step installation guide**](docs/rc31/INSTALL.md) before running the installer. Use spare media, a compatible RTL-SDR dongle, appropriate antennas and a trusted LAN. A separate Linux account is created by Raspberry Pi Imager; SignalHunter asks for its own web account on first access.
+[**Read the step-by-step installation guide**](docs/rc31/INSTALL.md) before running the installer. Use spare media, a compatible RTL-SDR dongle, appropriate antennas and a trusted LAN. Your Linux account is configured in Raspberry Pi Imager; SignalHunter asks for its own web account on first access.
+
+### Quick install via SSH (curl)
+
+Before installing, set up a **fresh Raspberry Pi OS Lite (64-bit, Debian trixie)** on a Raspberry Pi 4 using Raspberry Pi Imager. Enable SSH if you plan to connect remotely. Boot the Pi, connect over SSH or use its local terminal, and run the following commands as your own Linux user.
+
+**1. Download, verify and extract**
+
+```bash
+sudo apt-get update &&
+sudo apt-get install -y curl unzip &&
+mkdir "$HOME/signalhunter-rc31" &&
+cd "$HOME/signalhunter-rc31" &&
+curl -fL --retry 3 -O https://github.com/shrek1802/SignalHunter-SDR/releases/download/rc31-standalone-preview/SignalHunter-SDR-v1.0.0-RC31-Standalone.zip &&
+curl -fL --retry 3 -O https://github.com/shrek1802/SignalHunter-SDR/releases/download/rc31-standalone-preview/SignalHunter-SDR-v1.0.0-RC31-Standalone.zip.sha256 &&
+sha256sum -c SignalHunter-SDR-v1.0.0-RC31-Standalone.zip.sha256 &&
+unzip -q SignalHunter-SDR-v1.0.0-RC31-Standalone.zip -d source
+```
+
+The download must report `OK` before you continue. The folder must not already exist; use a fresh folder if you have previously downloaded the files. SHA-256 checks download integrity, not an independent publisher signature.
+
+**2. Review and install**
+
+```bash
+cd "$HOME/signalhunter-rc31/source" &&
+bash install.sh --plan
+```
+
+Review the source and installation plan. When ready, run:
+
+```bash
+cd "$HOME/signalhunter-rc31/source" &&
+sudo bash install.sh --install-test
+```
+
+The `--install-test` flag is intentional for this public preview. The installer downloads dependencies and builds pinned upstream decoders; no custom OS image or disk flashing is needed. Allow time for the build. It refuses an existing SignalHunter installation; do not rerun over a partial installation without diagnosis.
+
+**3. Open the dashboard**
+
+Visit `http://<your-pi-hostname>.local:8080` or `http://<your-pi-ip>:8080` in a browser on the same trusted LAN. Use the address printed by the installer. Create your separate SignalHunter web account immediately. SSH uses your Raspberry Pi OS account; the web dashboard does not use that password. If the SDR is busy after installing, reboot once and retry.
 
 ### New in RC31
 
