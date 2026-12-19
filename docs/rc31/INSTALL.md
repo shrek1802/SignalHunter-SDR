@@ -7,27 +7,32 @@ This is an application installer, not an OS image or an upgrade to previous Sign
 
 Use spare media and Raspberry Pi Imager to install Raspberry Pi OS Lite (64-bit), based on Debian trixie. Do not overwrite an existing installation containing observations you want to keep. In Imager, configure your own Linux username, strong password, network and SSH if using remote installation. Boot and connect to that Pi using SSH or a local terminal. The SignalHunter web account is created separately after installation.
 
-## 2. Download and verify
+## 2. Download, verify and install using curl
 
 Run these commands **on the Pi**, as your own Linux user:
 
 ```bash
-mkdir -p ~/signalhunter-rc31
-cd ~/signalhunter-rc31
-base=https://github.com/shrek1802/SignalHunter-SDR/releases/download/rc31-standalone-preview
-wget "$base/SignalHunter-SDR-v1.0.0-RC31-Standalone.zip"
-wget "$base/SignalHunter-SDR-v1.0.0-RC31-Standalone.zip.sha256"
-sha256sum -c SignalHunter-SDR-v1.0.0-RC31-Standalone.zip.sha256
+sudo apt-get update &&
+sudo apt-get install -y curl unzip &&
+mkdir "$HOME/signalhunter-rc31" &&
+cd "$HOME/signalhunter-rc31" &&
+curl -fL --retry 3 -O https://github.com/shrek1802/SignalHunter-SDR/releases/download/rc31-standalone-preview/SignalHunter-SDR-v1.0.0-RC31-Standalone.zip &&
+curl -fL --retry 3 -O https://github.com/shrek1802/SignalHunter-SDR/releases/download/rc31-standalone-preview/SignalHunter-SDR-v1.0.0-RC31-Standalone.zip.sha256 &&
+sha256sum -c SignalHunter-SDR-v1.0.0-RC31-Standalone.zip.sha256 &&
+unzip -q SignalHunter-SDR-v1.0.0-RC31-Standalone.zip -d source
 ```
 
-Continue only if the checksum reports OK. SHA-256 checks download integrity, not an independent publisher signature. Read the source and scripts before running them with sudo.
+The download must report `OK` before you continue. The folder must not already exist; use a fresh folder if you have previously downloaded the files. SHA-256 checks download integrity, not an independent publisher signature.
 
 ```bash
-sudo apt-get update
-sudo apt-get install -y unzip
-unzip SignalHunter-SDR-v1.0.0-RC31-Standalone.zip -d source
-cd source
+cd "$HOME/signalhunter-rc31/source" &&
 bash install.sh --plan
+```
+
+Review the source and installation plan. When ready, run:
+
+```bash
+cd "$HOME/signalhunter-rc31/source" &&
 sudo bash install.sh --install-test
 ```
 
