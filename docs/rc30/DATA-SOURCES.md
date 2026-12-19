@@ -1,6 +1,12 @@
 # RC30 reference data — provenance and reuse review
 
-Status: **provisional inventory; not release clearance** (18 December 2026).
+Status: **provisional inventory; not release clearance** (updated 19 December 2026).
+
+## Current public-preview candidate
+
+The bdf46b4 candidate excludes 90,724 Ofcom WTR licence-holder rows. The application reference directory contains 1,068 UK records (794 OurAirports, 244 curated UK statutory bandplan, 27 curated aviation allocation and 3 broadcast plan records) and 1,705 satellite transmitter records. Personal CSV imports remain available; the public image must not contain the previously bundled private WTR records. The candidate includes DATA-NOTICES.txt, including the SatNOGS CC BY-SA 4.0 adaptation notice. This is a factual inventory update, not clearance of every upstream dataset. The remaining attribution and provenance checks below are retained.
+
+## Earlier development inventory (historical, not current preview contents)
 Counts below were reported from the RC30 development checkout, not independently verified against the pristine OS image.
 
 | Source identifier | Records | Published terms / remaining check |

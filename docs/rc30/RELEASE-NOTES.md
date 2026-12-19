@@ -1,6 +1,6 @@
 # SignalHunter OS V1.0.0 RC30 — public preview notes
 
-**Status:** release preparation. Planned as an image-only pre-release for feedback, not the stable V1.0.0 release.
+**Status:** release preparation. Planned as an OS-image pre-release for feedback, with applicable corresponding source and notices, not the stable V1.0.0 release.
 
 ## Highlights
 
@@ -17,9 +17,9 @@
 
 ## Validation completed
 
-The release candidate passed 522 Python regression tests in the development environment, 31 RC JavaScript scripts, UI/map/preset and installer simulations, and the private GitHub development checks. The ARM64 build completed with compressed-image integrity and SHA-256 verification. A fresh M.2 installation and initial browser setup succeeded on the maintainer's Pi 4.
+The current private candidate (build commit `bdf46b44bce10ae7066f1397335f212fc9245906`) completed automated development checks and an ARM64 image build. The owner verified the image SHA-256 and XZ archive integrity, then booted it from spare USB media on a Raspberry Pi 4 after correcting a Wi-Fi SSID typo. Browser account creation, sign-in and RTL-SDR detection were observed. The SSH server responded; successful credential-based shell login has not yet been recorded. An earlier private RC30 image booted from M.2 SSD.
 
-Earlier live APRS reception was demonstrated during development. End-to-end reception and sustained operation on the fresh image remain to be recorded for each supported mode.
+Earlier live ADS-B and APRS reception was demonstrated during development. Current fresh-image per-mode reception, reboot persistence, sustained operation and the no-SSH installer path remain to be recorded. Automated checks do not replace these tests. The installer network-only repair correction was tested separately; it does not alter the built OS image.
 
 ## Known limitations
 
@@ -30,13 +30,15 @@ Earlier live APRS reception was demonstrated during development. End-to-end rece
 - Map tiles, metadata, artwork and orbital data depend on external providers when used; may be unavailable.
 - Browser-driven package installs and app upgrade service are not enabled on this image.
 - Pi 5, other boards, Windows/macOS installation, additional receiver families and non-ARM64 images are not validated for this release.
-- Current installer requires a lowercase Linux account name. Clearer username guidance, optional maintenance-account flow and USB link-speed warnings remain installer work.
+- In the corrected installer flow, the Linux account is requested for optional SSH, not for ordinary web-only operation. The separate network-repair correction still needs final packaging and no-SSH acceptance testing.
+- The public-preview UK reference directory excludes the original full WTR licence-holder dataset. Personal imports remain available.
 - No certified professional, navigation, emergency or safety-critical use.
 
 ## Planned assets
 
 - SignalHunter-OS-v1.0.0-RC30-arm64.img.xz
 - SignalHunter-OS-v1.0.0-RC30-arm64.img.xz.sha256
-- Installation guidance and applicable third-party notices/source availability information
+- Reviewed RC30 source snapshot, build material and applicable corresponding third-party sources/notices
+- Installation guidance and final supported installer/setup method
 
 Only download once the preview is officially published. Existing older ZIP releases remain separate.

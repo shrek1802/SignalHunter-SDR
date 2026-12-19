@@ -27,12 +27,12 @@ Stop if the checksum or archive test fails. A checksum checks integrity; obtain 
 
 Use the installer or media setup method explicitly supplied with the public preview once available. Do not assume an arbitrary image writer configures the Raspberry Pi OS account and network correctly.
 
-The current validated private-test path uses the Linux Universal Installer:
+The current private-test path uses the RC30 Linux Qt installer candidate. The network-repair correction has been tested by the maintainer but the final public installer has not yet been packaged or qualified. Use only the version identified in the eventual release notes.
 
 1. Import the verified RC30 image.
 2. Select the spare media. Check its model, capacity and device identity carefully.
-3. Enter hostname, Linux maintenance account and network details. Current installer Linux usernames must be lowercase; choose a unique password. The Linux account is separate from the SignalHunter web account.
-4. SSH is optional; leave it disabled unless needed. If enabled, key authentication is preferred where configured. Use a trusted LAN only.
+3. Enter the hostname and choose Ethernet or Wi-Fi. For Wi-Fi, select the exact network name (including capitalisation and spaces), enter its existing password and country code; do not change the router password to satisfy a Linux account password recommendation.
+4. SSH is optional. In the corrected installer flow, leave it off if no Linux maintenance access is needed; only enable it and enter a lower-case Linux username and a unique password or supported key if desired. The Linux account is separate from the SignalHunter web account. The no-SSH fresh installation still requires a physical retest.
 5. Review the exact target and settings, then confirm the destructive operation.
 6. Allow the full write, readback, configuration verification and unmount to finish. Keep full readback enabled for preview testing.
 
@@ -47,6 +47,12 @@ If the write and readback are both around 30–45 MB/s, check whether the SSD ad
 5. Start with one receiver mode at a time. Stop it before changing modes.
 
 Keep passwords unique, preferably 12 characters or more, and never expose the unencrypted HTTP interface to the internet.
+
+## Wi-Fi troubleshooting
+
+If the Pi does not appear in your router's client list, first check the configured network name, country and password. A Wi-Fi name missing just one character can prevent first boot from connecting. The RC30 installer repair feature is intended to change network settings without flashing the OS again. The corrected repair mode has been tested on the maintainer's media; use it only when supplied with the preview. Shut the Pi down safely before moving the media, select the correct existing SignalHunter drive, and keep existing SSH/account settings unchanged when repairing Wi-Fi alone.
+
+If the Pi appears in the router but the browser cannot connect, verify that your device is on the same trusted LAN, not an isolated guest network. Try the Pi's router-assigned IP on port 8080. If SSH is enabled, a reflash can regenerate the server host key. Verify the new fingerprint through a trusted local console before replacing old client trust records.
 
 ## Upgrades and rollback
 

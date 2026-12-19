@@ -1,78 +1,124 @@
 <p align="center">
-  <img src="docs/assets/signalhunter-logo.svg" alt="SignalHunter SDR" width="360">
+  <img src="docs/assets/signalhunter-logo.svg" alt="SignalHunter SDR" width="400">
 </p>
 
 <h1 align="center">SignalHunter SDR</h1>
-
 <p align="center"><strong>Professional SDR Monitoring &amp; Signal Analysis</strong></p>
+<p align="center">One receiver. A world of radio signals. Your own local monitoring workstation.</p>
 
+<p align="center">
+  <strong>V1.0.0 RC30 · Public Preview Preparation · Raspberry Pi 4 / ARM64 · Receive Only</strong>
+</p>
 <p align="center">
   <a href="https://github.com/shrek1802/SignalHunter-SDR/releases">Downloads</a> ·
   <a href="docs/rc30/INSTALL.md">Installation</a> ·
-  <a href="docs/rc30/RELEASE-NOTES.md">What's new</a> ·
-  <a href="SUPPORT.md">Help &amp; feedback</a> ·
-  <a href="CONTRIBUTING.md">Contribute</a>
+  <a href="docs/rc30/RELEASE-NOTES.md">What's New</a> ·
+  <a href="docs/rc30/SCREENSHOTS.md">Screenshots</a> ·
+  <a href="SUPPORT.md">Support</a>
 </p>
 
 ---
 
-SignalHunter SDR is a self-hosted, receive-only radio monitoring workstation. Explore the radio spectrum, track aircraft and vessels, discover broadcast stations and inspect compatible public or authorised telemetry from one local web interface.
+SignalHunter SDR turns a Raspberry Pi and compatible software-defined radio into a browser-based radio monitoring and analysis station. Explore the spectrum, discover signals, receive compatible public or authorised telemetry, and view your observations on interactive maps — without needing a monitor connected to the Pi.
 
-## SignalHunter OS — V1.0.0 RC30 preview
+![Aircraft Radar showing locally received ADS-B aircraft, selectable map contacts and decoder activity](docs/assets/rc30/aircraft-radar.png)
 
-**Status: preparing for public testing.** The RC30 ARM64 image has been built, passed automated development checks, and successfully booted from an M.2 SSD on a Raspberry Pi 4. The image is not yet a public download; additional fresh-image reception checks, distribution checks and installer readiness are in progress.
+*Genuine RC30 development capture: local ADS-B reception. The aircraft positions and activity shown are historical, not a live feed.*
 
-The preview will be a separate OS image, not an in-place upgrade to an older installation. When available, it will appear in [GitHub Releases](https://github.com/shrek1802/SignalHunter-SDR/releases) as a pre-release with its SHA-256 checksum.
+## What's new in RC30?
 
-## What you can explore
+RC30 brings together the spectrum tools and monitoring workspaces in a consistent dark interface, with much more than a conventional frequency scanner.
 
-| Workspace | Features in RC30 |
-| --- | --- |
-| Spectrum & discovery | Frequency scanning, live spectrum and waterfall, signal history, manual tuning and waveform analysis |
-| Aircraft Radar | ADS-B map, aircraft details, credited photos and reference flight routes when available |
-| Marine Radar | AIS vessel map, vessel details and reception history |
-| Satellites & Weather | Orbital predictions, selectable tracks, weather capture scheduling, SatDump diagnostics |
-| Weather Balloon Radar | RS41 reception, local band survey, online SondeHub reports and flight tracks |
-| SSTV Images | FM PD120 / Robot 36 image reception, local gallery and optional ISS pass scheduling |
-| APRS Radar | AFSK1200 packet decoding, Mic-E positions, weather telemetry, station distances and bearings |
-| Radio & tools | DAB/DAB+ where supported, decoder availability, antenna recommendations, frequency reference and receiver diagnostics |
+| Workspace | What you can do |
+| :--- | :--- |
+| **Frequency Scanner & Discovered Signals** | Explore frequency ranges, use scan presets, inspect discoveries, save favourites and review scan sessions. |
+| **Manual Tune & Spectrum Analyzer** | See live spectrum and waterfall, tune signals, adjust gain and bandwidth, listen to supported demodulated audio and inspect measured activity. |
+| **Digital Signal Lab & IQ Recordings** | Inspect signal characteristics and capture compatible IQ recordings for later analysis. |
+| **Aircraft Radar (ADS-B)** | Follow locally received aircraft, altitude, heading and activity; optional online route and photo lookups. |
+| **Marine Radar (AIS)** | Map received vessel positions and inspect vessel details and reception history. |
+| **Satellites & Weather** | Predict orbital passes, filter and highlight tracks, calculate antenna setup, schedule supported weather captures and inspect SatDump decoder status. |
+| **Weather Balloon Radar** | Survey the radiosonde band, decode supported RS41 frames and separately display online SondeHub reports, distances and flight tracks. |
+| **SSTV Images** | Receive FM PD120 and Robot 36 images, save a local gallery and schedule capture for announced ISS SSTV events. |
+| **APRS Radar** | Decode AFSK1200 packets, Mic-E and other supported positions, weather reports, relay paths, distances and bearings. |
+| **Wireless Sensors** | Inspect compatible public or authorised sensor telemetry using available RTL_433 support. |
+| **Digital Radio (DAB/DAB+)** | Discover ensembles and services and listen where compatible decoder support and reception are available. |
+| **Antenna Guide & Scan Compare** | Get starting antenna dimensions and orientation guidance, compare reception with different antenna setups. |
+| **Library & Receiver Tools** | Review local reception history, frequency references, personal CSV imports, diagnostics and decoder availability. |
 
-These are available software capabilities, not a guarantee of reception. Some features need suitable antennas, internet data providers or separately supported decoders. A single RTL-SDR receiver can serve only one active receiver task at a time.
+These are software capabilities, not a promise that every signal will be available in your area or with every receiver. The Decoder & Extension Centre identifies dependencies; not every listed protocol is installed or integrated.
 
-## Hardware
+## A closer look
 
-| Supported test target | Status |
-| --- | --- |
-| Raspberry Pi 4, 64-bit Raspberry Pi OS Lite | Primary test platform |
-| RTL-SDR USB receiver | Primary receiver family |
-| 16 GB or larger spare boot media | Recommended; fresh install erases the selected drive |
-| M.2 SSD via a compatible USB bridge | First boot confirmed on Pi 4; other combinations remain to be tested |
-| Pi 5, other ARM64 boards, x86-64 and Windows | Not qualified for the RC30 OS image |
+| Manual Tune | Antenna Guide & Scan Compare |
+| :---: | :---: |
+| [![Manual Tune workspace](docs/assets/rc30/manual-tune.png)](docs/assets/rc30/manual-tune.png) | [![Antenna calculator and comparison workspace](docs/assets/rc30/antenna-guide.png)](docs/assets/rc30/antenna-guide.png) |
 
-## Getting started
+| APRS Radar | SSTV Images |
+| :---: | :---: |
+| [![APRS Radar ready for reception](docs/assets/rc30/aprs-radar.png)](docs/assets/rc30/aprs-radar.png) | [![SSTV receiver and empty image gallery](docs/assets/rc30/sstv-images.png)](docs/assets/rc30/sstv-images.png) |
 
-1. Read the [RC30 installation guide](docs/rc30/INSTALL.md).
-2. When the preview is published, download the image and matching checksum from the official Releases page.
-3. Verify the download and flash **spare** media using the approved setup method.
-4. Complete the web account setup on a trusted local network.
-5. Connect your SDR and select the appropriate receiver mode.
+*Actual RC30 interface on the maintainer's fresh installation. These particular workspaces were captured in standby, before local reception.*
 
-Read the [testing checklist](docs/rc30/TESTING.md) before reporting a result. No GitHub account or token is needed to download public releases.
+[View the full-size screenshot gallery](docs/rc30/SCREENSHOTS.md), including satellite orbital tracks.
 
-## Privacy and responsible reception
+## Get started
 
-SignalHunter is designed for local, receive-only operation. Use it only for public or otherwise authorised signals. Keep port 8080 on a trusted private network; the current web interface uses HTTP. Do not forward the port to the internet. Online maps, orbital data, photos, route lookups and other reference services can require internet access. Read the [security guidance](SECURITY.md) before first boot.
+| What you need | Recommendation |
+| :--- | :--- |
+| Computer | Raspberry Pi 4 — the primary tested platform |
+| OS | SignalHunter OS ARM64, based on Raspberry Pi OS Lite |
+| Receiver | Compatible RTL-SDR USB dongle |
+| Antenna | Suitable for the frequency and service you want to receive |
+| Storage | Spare 16 GB or larger microSD or compatible USB SSD; actual candidate boot tested from USB flash media |
+| Network | Trusted local Ethernet or Wi-Fi; a second device with a web browser |
 
-## Older releases
+1. When available, download the official RC30 public preview image and checksum from [GitHub Releases](https://github.com/shrek1802/SignalHunter-SDR/releases).
+2. Verify the checksum and follow the [installation guide](docs/rc30/INSTALL.md).
+3. Flash **spare** boot media. The selected drive will be erased.
+4. Set up your network; SSH is optional. Create your separate SignalHunter web account at first boot.
+5. Open `http://signalhunter.local:8080` on the same private network, connect the receiver and choose a workspace.
 
-The older application ZIP releases and their existing installation/update instructions are retained. For those versions only, extract the matching official ZIP on Raspberry Pi OS Lite, enter the `signalhunter` directory and run `bash install.sh` as a normal user (not root); use `bash update.sh` only for a documented compatible upgrade. Existing legacy in-app updates remain separate from the RC30 OS image. See [legacy application notes](signalhunter/README.md) and [V0.7.0 verification](verification-v0.7.0.md). Do not install RC30 over an older version using its ZIP updater. This public repository is the download, documentation and community contribution home. A reviewed RC30 source snapshot is planned; the private development history will remain separate.
+> **Preview status:** the current ARM64 candidate has built successfully, passed automated development checks and booted on the maintainer's Raspberry Pi 4 from USB after correcting a Wi-Fi network-name typo. First web login succeeded and the receiver is detected. Fresh-image long-run and per-mode reception testing remains open. The final download is not yet published; do not treat an older draft as the release.
 
-## Open source and contributions
+## What RC30 does not do
 
-SignalHunter's original project-owned software code is licensed under [GNU GPL v3](LICENSE) (GPL-3.0-only). See [licensing scope and third-party notices](LICENSING.md). Third-party components, branding and reference datasets retain their separate terms. The RC30 source snapshot is being prepared and is not yet available here.
+- **Receive only:** no RF transmission, APRS beaconing, packet forwarding or automatic telemetry uploads.
+- A single RTL-SDR can handle only one active receiving task at a time. Simultaneous receiver modes are not promised.
+- No guaranteed reception of any particular aircraft, vessel, satellite, radiosonde or broadcast. Orbital tracks, online reports and reference data are not local RF detections.
+- No claim of decoding every digital protocol, private or encrypted communications, or acting as a certified professional or safety-critical system.
+- No validated Pi 5, other ARM64 boards, x86/Windows OS images or universal receiver support. Experimental LoRa extensions are not bundled.
+- No browser-driven privileged package installation or automatic application upgrades on this image. RC30 is a fresh installation, **not** an update over older application ZIPs.
 
-We welcome bug reports, documentation, receiver test results and improvements. Read the [contributing guide](CONTRIBUTING.md) before submitting changes.
+## Reference data and online services
 
-## Feedback
+The public-preview candidate includes a reduced UK reference directory (1,068 records) and 1,705 satellite transmitter reference entries. The earlier full Ofcom WTR licence-holder dataset (90,724 records) is excluded; personal CSV import remains available. References are not confirmed frequencies or live signals.
 
-Found a bug or tested a new receiver? Read [support and reporting guidance](SUPPORT.md), then use [GitHub Issues](https://github.com/shrek1802/SignalHunter-SDR/issues). Please never include passwords, receiver coordinates, unredacted screenshots or private telemetry.
+Some optional services — maps, orbital data, online balloon reports, aircraft photos and routes, and location lookup — need internet connectivity. Local reception and saved observations are separate. See [data sources](docs/rc30/DATA-SOURCES.md) and [third-party review](docs/rc30/THIRD-PARTY-REVIEW.md).
+
+## Documentation
+
+| Guide | Description |
+| :--- | :--- |
+| [Installation](docs/rc30/INSTALL.md) | Media preparation, optional SSH, first boot and Wi-Fi troubleshooting |
+| [Release notes](docs/rc30/RELEASE-NOTES.md) | RC30 highlights, changes and known limitations |
+| [Preview testing](docs/rc30/TESTING.md) | Feature checks, hardware evidence and diagnostics |
+| [Security](SECURITY.md) | Use on a trusted LAN; do not expose the HTTP interface to the internet |
+| [Licensing](LICENSING.md) | Project code licence and separate third-party terms |
+| [Contributing](CONTRIBUTING.md) | Community improvements and feedback |
+| [Support](SUPPORT.md) | Reporting issues without sharing private data |
+
+Older official ZIP releases remain available for their documented versions. See the [legacy application README](signalhunter/README.md). Do not use the legacy updater to install RC30.
+
+## Open source & community
+
+SignalHunter's original project-owned software is licensed under [GNU GPL v3](LICENSE) (GPL-3.0-only). A reviewed corresponding RC30 source snapshot and applicable third-party source materials are being prepared for distribution; the private development history is separate. Software, firmware, datasets and branding have their own applicable terms; the entire OS image is not covered by a single GPL licence.
+
+Contributions are welcome — hardware test reports, bug fixes, documentation, new decoder suggestions and improvements.
+
+Use [GitHub Issues](https://github.com/shrek1802/SignalHunter-SDR/issues) to report bugs and share ideas. Include your version, board, receiver and a description of what happened. Please redact network details, credentials, receiver locations and private telemetry.
+
+**Always receive responsibly.** Use SignalHunter only for signals you are authorised to receive. Keep the web interface on a trusted private network and do not expose port 8080 to the internet.
+
+---
+
+<p align="center"><strong>SignalHunter SDR</strong> · Built for radio enthusiasts, by radio enthusiasts.</p>

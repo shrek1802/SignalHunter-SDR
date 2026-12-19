@@ -6,6 +6,7 @@ Test on spare media and keep a working system available. Mark each item as pass,
 | --- | --- |
 | Installation | Official checksum, correct target, write, full readback, configuration verification and safe unmount |
 | Fresh boot | Network connection, welcome page, account creation, sign-in, reboot persistence |
+| Optional SSH | Test fresh boot with SSH off and on separately; verify shell login if enabled; network-only repair preserves existing account/SSH choices |
 | RTL-SDR | USB detection, scan and stop, live spectrum and waterfall, gain and receiver release |
 | Aircraft Radar | ADS-B frames, valid positions and details; online metadata separately |
 | Marine Radar | AIS frames and positions if in coverage |

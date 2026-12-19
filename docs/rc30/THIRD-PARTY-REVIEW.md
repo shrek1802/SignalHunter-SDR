@@ -2,7 +2,11 @@
 
 18 December 2026 — provisional review of the candidate source and release metadata, not legal sign-off or a hardware test.
 
-## Candidate identity
+## Current candidate update — 19 December 2026
+
+The latest private build is commit `bdf46b44bce10ae7066f1397335f212fc9245906`. Its compressed RC30 ARM64 image is 1,200,996,720 bytes, with SHA-256 `53ce1129f6138eb1b0fd1e2e0322d2243be69fb5cfbe910356aef27366823332`. The maintainer verified the downloaded image, source kit and inventory checksums and the XZ archive integrity. The inventory lists 907 installed binary package entries and 551 distinct source/package-version pairs. Pi Connect Lite and the two legacy BCM2033 firmware files are omitted. The three native decoder revision records match the earlier pinned revisions. The public candidate uses OpenStreetMap rather than the earlier CARTO endpoint, and excludes the original full WTR dataset. These steps reduce the outstanding review scope; they do not certify legal clearance, complete corresponding-source delivery or hardware compatibility. The previously collected exact package sources and remaining signature/provenance checks must still be matched to this exact candidate and made available as applicable before public distribution.
+
+## Earlier candidate identity (historical; do not publish this image)
 
 The public preview remains a draft. GitHub reports the candidate asset `SignalHunter-OS-v1.0.0-RC30-arm64.img.xz` as 1,315,496,800 bytes, SHA-256 `d73d3e29b8e8ca55257e1173215a91fdffb653ee72dea98aa855bcf76d091ca7`. This is release metadata, not independent verification of the downloaded binary.
 
@@ -27,7 +31,7 @@ The corresponding named source archives are created by the recipe. Confirm their
 
 ## Online maps and services
 
-The source tree uses OpenStreetMap tiles and, for an ISS map, a CARTO dark tile endpoint without an API key. [CARTO's current basemap terms](https://carto.com/legal/basemap-terms/index.html) and [key information](https://www.carto.com/basemaps/apikey/) describe API-key requirements, quotas and attribution. Review provider-compliant configuration or replace the keyless endpoint before public distribution. Do not embed a maintainer's private key. [OpenStreetMap tile usage policy](https://operations.osmfoundation.org/policies/tiles/) also requires compliant attribution, request identification and caching; no bulk tile downloads. Other live providers (including aircraft photos, ADSBDB, CelesTrak, SondeHub and location lookup) need their own service terms and permitted-use review.
+The earlier reviewed source tree used OpenStreetMap tiles and, for an ISS map, a CARTO dark tile endpoint without an API key. The current candidate replaces that endpoint. [CARTO's current basemap terms](https://carto.com/legal/basemap-terms/index.html) and [key information](https://www.carto.com/basemaps/apikey/) describe API-key requirements, quotas and attribution. Review provider-compliant configuration or replace the keyless endpoint before public distribution. Do not embed a maintainer's private key. [OpenStreetMap tile usage policy](https://operations.osmfoundation.org/policies/tiles/) also requires compliant attribution, request identification and caching; no bulk tile downloads. Other live providers (including aircraft photos, ADSBDB, CelesTrak, SondeHub and location lookup) need their own service terms and permitted-use review.
 
 ## Exact-image inspection (owner-supplied audit, 18 December 2026)
 
