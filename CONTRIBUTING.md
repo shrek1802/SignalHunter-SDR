@@ -11,7 +11,7 @@ Thank you for helping improve SignalHunter. We welcome bug reports, hardware tes
 
 ## Code contributions
 
-The reviewed RC31 application and installer source is in the [standalone release ZIP](https://github.com/shrek1802/SignalHunter-SDR/releases/tag/rc31-standalone-preview). The older repository tree is not the exact RC31 source. Base RC31-specific patches on the release ZIP, and refer to its version when submitting changes.
+The reviewed RC31 application and installer source is in the [RC31 release ZIP](https://github.com/shrek1802/SignalHunter-SDR/releases/tag/rc31-standalone-preview). The older repository tree is not the exact RC31 source. Base RC31-specific patches on the release ZIP, and refer to its version when submitting changes.
 
 For changes to the existing repository tree, fork it, create a feature branch and open a pull request. For RC31-specific code changes, open an issue first and coordinate with the maintainer to integrate the patch against the matching source snapshot. Explain the change, include reproduction steps and tests, and report what you actually tested. Keep unrelated changes out of the same pull request.
 
