@@ -4,16 +4,16 @@ Thank you for helping improve SignalHunter. We welcome bug reports, hardware tes
 
 ## Start here
 
-- Read the [RC30 testing guide](docs/rc30/TESTING.md) and [support guidance](SUPPORT.md).
+- Read the [RC31 release notes](docs/rc31/RELEASE-NOTES.md) and [support guidance](SUPPORT.md).
 - Search existing [issues](https://github.com/shrek1802/SignalHunter-SDR/issues) before opening a new one.
 - For significant changes, open an issue first to discuss scope, compatibility and test coverage.
 - Follow [SECURITY.md](SECURITY.md) for vulnerabilities. Do not post secrets, private telemetry, precise receiver locations or unredacted logs.
 
 ## Code contributions
 
-The current public code is older than RC30. Please wait for the reviewed RC30 source snapshot before developing RC30-specific patches; do not assume older code matches the new OS image.
+The reviewed RC31 application and installer source is in the [standalone release ZIP](https://github.com/shrek1802/SignalHunter-SDR/releases/tag/rc31-standalone-preview). The older repository tree is not the exact RC31 source. Base RC31-specific patches on the release ZIP, and refer to its version when submitting changes.
 
-When the relevant source is available, fork the repository, create a feature branch and open a pull request. Explain the change, include reproduction steps and tests, and report what you actually tested. Keep unrelated changes out of the same pull request.
+For changes to the existing repository tree, fork it, create a feature branch and open a pull request. For RC31-specific code changes, open an issue first and coordinate with the maintainer to integrate the patch against the matching source snapshot. Explain the change, include reproduction steps and tests, and report what you actually tested. Keep unrelated changes out of the same pull request.
 
 Preserve receiver exclusion, authorisation controls, privacy safeguards and existing working modes. Use synthetic or authorised samples in tests. Do not add automatic package installation, privileged operations or new data collection without design and security review. Do not submit copyrighted artwork, databases, recordings or dependency code unless you have permission and provide its applicable licence and attribution.
 
