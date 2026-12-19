@@ -9,3 +9,5 @@ Data, third-party code and resources retain their separate applicable terms. See
 Raspberry Pi is a trademark of Raspberry Pi Ltd. SignalHunter is an independent project and is not affiliated with or endorsed by Raspberry Pi, Ofcom or the decoder projects.
 
 Older RC30 image preparation is historical, not the current download. No claim of redistribution clearance for the old OS image, private development repository or all third-party materials is made by this notice.
+
+For recipients of the older RC30 OS image, contact the maintainer through [GitHub Issues](https://github.com/shrek1802/SignalHunter-SDR/issues) to request the matching retained source materials. Do not use the RC31 ZIP as a substitute for the RC30 image's corresponding source.
